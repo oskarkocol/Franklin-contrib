@@ -1,5 +1,114 @@
 # Changelog
 
+## Franklin Agent 3.49.33 — router-core 92f77ec (funded re-probe), model catalog 2026.11.27.1
+
+Bump @blockrun/router-core to 92f77ec and @blockrun/model-catalog to 3d1ed5f
+(root and Desktop pins).
+
+- **More tool-verified models.** A re-probe on a funded wallet confirmed tool
+  calls from Mistral Large 4, Qwen 3.8 Max, Qwen 3.8 Flash, HY4 Preview and
+  GPT-6.1 Terra, so a turn with tools can run on them when you pin them.
+  Laguna S 2.1 failed after payment twice and is marked unavailable, so it
+  fails closed for tools. No Auto routing decision changes: none of these
+  models is in a chain or in the verified tool fallbacks.
+- **The picker recommends the new generation.** Its Recommended group now
+  lists Claude Opus 5.5 and Sonnet 5.5, GPT-6.2 Astra and Sol, GPT-6 Luna,
+  Grok 4.7, Kimi K3.1 Pro and the Gemini 4 line. Retired ids are deprecated
+  rows that redirect to their successors. Opus 5, Sonnet 5, Grok 4.5 and
+  GPT-5.6 Sol stay pinnable and reachable from the expanded (Ctrl+A) picker.
+- **`gpt` follows GPT-6.2 Sol** ($2/$10, was GPT-5.6 Sol at $4/$20), and so
+  do `gpt5`, `gpt-5` and `gpt-5.6`. The shared catalog maps `gpt` to GPT-6.2
+  Astra ($8/$40); Franklin keeps it on Sol. `gpt-5.6-sol` still pins 5.6 Sol.
+- **`kimi` follows Kimi K3.1 Pro** ($2/$10, was K3 at $3/$15), the model
+  router-core's Kimi slot already names. `k3` still pins K3.
+- **Cost estimates for Qwen3.7 Max, GLM-5.3 Flash and DeepSeek V4.1 Flash
+  include the 5% chat platform fee**, now that the catalog publishes it for
+  those rows. Only estimates change.
+
+## Franklin Agent 3.49.32 — Franklin's own model picks follow the generation refresh
+
+3.49.31 moved Auto routing (router-core); this moves the model ids Franklin
+hardcodes itself.
+
+- **Retired models leave the defaults.** Gemini 2.5 Flash (retiring
+  2026-12-01) is replaced by Gemini 3.5 Flash-Lite, at the same price, for
+  compaction, the plan executor, memory extraction, MoA and the Desktop tool
+  shortcuts. Where 2.5 Flash was the only image-capable fallback (the legacy
+  SIMPLE tier and the proxy's retry chain) it becomes Gemini 3.6 Flash,
+  because 3.5 Flash-Lite cannot read images.
+- **Shortcuts name the model that answers.** `o3`, `o4`, `o4-mini`, `o3-mini`
+  and `o1` resolve to GPT-5.4 Mini; `mini` to GPT-5.6 Luna; `gemini-2.5` and
+  `gemini-2.5-pro` to Gemini 3.8 Flash; `gemini-2.5-flash` to Gemini 3.5
+  Flash-Lite; `gemini-3.5-flash` to Gemini 3.6 Flash. These are the models the
+  gateway serves under those names.
+- **Generic aliases follow the newest model, as in ClawRouter and the shared
+  model catalog.** `opus` and `claude` resolve to Claude Opus 5.5 ($4/$20,
+  was Opus 5 at $5/$25), `sonnet` to Claude Sonnet 5.5 (same $2/$10 as
+  Sonnet 5), and `grok` and `grok-4` to Grok 4.7 (same $2/$6 as 4.5).
+  `franklin init` writes Opus 5.5 and Sonnet 5.5 into Claude Code's Opus and
+  Sonnet slots. New explicit pin: `gpt-6.2-sol`. Version pins such as
+  `opus-5`, `sonnet-5`, `sonnet-4.6`, `opus-4.8`, `gpt-5.4` and `grok-4.5`
+  still resolve to the model you named.
+- **Newer fallbacks.** The legacy tier table, the tool-use stall fallback, the
+  compaction tier-down, the vision fallback and `franklin init`'s Sonnet slot
+  move from Sonnet 4.6, Opus 4.8/4.7, GPT-5.5/5.4 and o3 to Sonnet 5.5,
+  Opus 5.5, GPT-6.2 Sol and GPT-5.4 Mini. Each costs the same or less.
+- **Desktop opens on Claude Opus 5.5**, and its fallback picker lists Opus 5.5,
+  Sonnet 5.5, GPT-6.2 Sol, GPT-5.4 Mini and Gemini 3.5 Flash-Lite.
+- **GPT-6.2 Sol is priced, sized and vision-tagged**, and the new generation
+  has max-output rows. Ids the gateway already redirects (Gemini 3.5 Flash,
+  o1, o3-mini, o4-mini, o1-mini) are priced at the model that serves them.
+
+## Franklin Agent 3.49.31 — router-core 53fe783 (generation refresh)
+
+Bump @blockrun/router-core to 53fe783 (root and Desktop pins). Auto routing
+changes:
+
+- **Newer models in the chains.** Claude Opus 5.5 replaces Opus 4.8 and 4.7
+  (Opus 5 stays as the in-family swap), Sonnet 5.5 replaces Sonnet 4.6,
+  Grok 4.7 replaces Grok 4.5, one GPT-6.2 Sol rung replaces GPT-5.5 and
+  GPT-5.4, and GPT-6 Luna replaces GPT-5.4 Nano. Each successor costs the
+  same or less and returned a well-formed tool call.
+- **Premium COMPLEX is led by Claude Opus 5.5** instead of Fable 5.
+- **Retired ids route to their successors.** Gemini 2.5 Flash rungs name
+  Gemini 3.5 Flash-Lite and Gemini 2.5 Pro rungs name Gemini 3.8 Flash;
+  o3 rungs are dropped behind GPT-5.4 Mini; the agentic MEDIUM primary
+  GPT-5 Mini becomes GPT-5.6 Luna; o4-mini becomes GPT-5.4 Mini and
+  Gemini 3.5 Flash becomes Gemini 3.6 Flash. GPT-5 Nano stays out of every
+  chain.
+- **The Kimi slot names Kimi K3.1 Pro.**
+- **More verified tool fallbacks**: Gemini 4 Carbon, Argon, Hydrogen and
+  Neon, GPT-6.2 Astra and Sol, GPT-5.6 Luna Pro.
+
+## Franklin Agent 3.49.30 — Complete MCP tool lists, real input tokens in proxy stats, fee-inclusive estimates
+
+Upgrade if you use MCP servers with many tools, or `franklin proxy` with streaming.
+
+- **MCP servers register every tool and resource.** Franklin read only the
+  first page of `tools/list` and `resources/list`, so tools behind the
+  server's `nextCursor` were silently missing: the model never saw them and
+  `/mcp` did not list them. Franklin now follows the cursor, stopping on a
+  repeated cursor or after 100 pages, within the existing connect timeout.
+  (#253, landed as #254)
+- **Streaming proxy requests record their input tokens.** Usage was read only
+  from the top-level `usage` of each SSE event, but Anthropic reports
+  `input_tokens` in `message_start` under `message.usage`. Every streamed
+  request through the proxy was recorded with 0 input tokens in stats and the
+  audit log, and its estimated cost (free or cached models, where nothing is
+  charged) covered output only. (#252)
+- **Cost estimates include the gateway's chat platform fee.** Per-token chat
+  estimates now apply the `platform_fee_percent` the gateway reports for paid
+  models (0 when an older gateway does not report one). Free, flat-rate and
+  media prices are already final. The savings-vs-Opus figures use the same
+  basis. Only estimates change; what the wallet pays is unchanged. (#250)
+- **Multi-byte text is no longer garbled at chunk boundaries.** A UTF-8
+  character split across two stream chunks became U+FFFD in proxied request
+  bodies, Bash tool output and MCP server stderr. Each stream now decodes
+  incrementally. (#247)
+
+Thanks to [@pcbeingused333](https://github.com/pcbeingused333) for #247, #252
+and #253.
+
 ## Franklin Agent 3.49.29 — Modal: no signing without a price, the real charge in the result, terminate refunds nothing
 
 Upgrade if you use Modal sandboxes. Follow-ups to 3.49.28.

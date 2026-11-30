@@ -464,9 +464,9 @@ test('proxy server handles OPTIONS and local model switching without backend cal
     });
     assert.equal(switchRes.status, 200, `Expected switch response 200, got ${switchRes.status}`);
     const payload = await switchRes.json();
-    assert.equal(payload.model, 'anthropic/claude-sonnet-5');
+    assert.equal(payload.model, 'anthropic/claude-sonnet-5.5');
     assert.ok(
-      payload.content?.[0]?.text?.includes('Switched to **anthropic/claude-sonnet-5**'),
+      payload.content?.[0]?.text?.includes('Switched to **anthropic/claude-sonnet-5.5**'),
       `Unexpected switch payload: ${JSON.stringify(payload)}`
     );
 
@@ -3422,7 +3422,9 @@ test('agent context: chat-completions example uses real model names (no fictiona
     'openai/gpt-5.6-sol',
     'deepseek/deepseek-v4-pro',
     'zai/glm-5.3',
-    'xai/grok-4.5',
+    // grok-4.5 -> grok-4.7 (generation refresh 2026-11-27; both listed on
+    // Base and Solana that day).
+    'xai/grok-4.7',
     'qwen/qwen3.7-flash',
   ]) {
     assert.ok(src.includes(real), `chat-completions example list must include real model "${real}"`);
@@ -7235,16 +7237,28 @@ test('collapseRepetitiveTools leaves image-bearing tool_results alone', async ()
   assert.match(trB.content, /\[xxxx.+\.\.\.\]/);
 });
 
-test('kimi: shortcuts resolve to the K3 flagship; retired K2.x pins follow it', async () => {
-  // K3 became the gateway Kimi flagship 2026-07 (replaced the whole K2.x
-  // line). `kimi`/`k3` and every retired K2.x pin resolve to the flagship.
+test('kimi: the bare alias and retired K2.x shortcuts follow the K3.1 Pro flagship; k3 still pins K3', async () => {
+  // Since 2026-11-27 the bare `kimi` alias follows the current flagship, K3.1
+  // Pro (router-core's Kimi slot, the catalog's `kimi`). The retired K2.x
+  // shortcuts followed K3 until it was superseded; since 2026-11-28 they follow
+  // K3.1 Pro too. Only the explicit `k3` still names K3.
   const { resolveModel } = await import('../dist/ui/model-picker.js');
-  assert.equal(resolveModel('kimi'), 'moonshot/kimi-k3');
+  assert.equal(resolveModel('kimi'), 'moonshot/kimi-k3.1-pro');
   assert.equal(resolveModel('k3'), 'moonshot/kimi-k3');
-  assert.equal(resolveModel('k2.7'), 'moonshot/kimi-k3');
-  assert.equal(resolveModel('k2.6'), 'moonshot/kimi-k3');
-  assert.equal(resolveModel('kimi-k2.5'), 'moonshot/kimi-k3');
-  assert.equal(resolveModel('k2.5'), 'moonshot/kimi-k3');
+  assert.equal(resolveModel('k2.7'), 'moonshot/kimi-k3.1-pro');
+  assert.equal(resolveModel('k2.6'), 'moonshot/kimi-k3.1-pro');
+  assert.equal(resolveModel('kimi-k2.5'), 'moonshot/kimi-k3.1-pro');
+  assert.equal(resolveModel('k2.5'), 'moonshot/kimi-k3.1-pro');
+});
+
+test('kimi: K3.1 Pro context window and max output are pinned, not left to a cold catalog cache', async () => {
+  // `kimi` resolves to K3.1 Pro. With no static row, a cold catalog cache gave
+  // it the blind 128k window (compacting a 1M window ~8x early) and the 16K
+  // output cap. Values from the gateway catalog, 2026-11-28.
+  const { getContextWindow } = await import('../dist/agent/tokens.js');
+  const { getMaxOutputTokens } = await import('../dist/agent/optimize.js');
+  assert.equal(getContextWindow('moonshot/kimi-k3.1-pro'), 1_048_576);
+  assert.equal(getMaxOutputTokens('moonshot/kimi-k3.1-pro'), 65_536);
 });
 
 // ─── Tool failure taxonomy + anomaly detector ───────────────────────────────
@@ -7421,15 +7435,15 @@ test('getToolAnomalies: math is deterministic on synthetic on-disk fixture', asy
   }
 });
 
-test('kimi: picker lists the K3 flagship, not retired K2.x entries', async () => {
+test('kimi: picker lists the K3.1 Pro flagship, not retired K2.x entries', async () => {
   const { PICKER_CATEGORIES } = await import('../dist/ui/model-picker.js');
   const ids = PICKER_CATEGORIES.flatMap((c) => c.models.map((m) => m.id));
   assert.ok(!ids.includes('moonshot/kimi-k2.7'),
     'moonshot/kimi-k2.7 should be gone from the picker (retired by the gateway)');
   assert.ok(!ids.includes('moonshot/kimi-k2.5'),
     'moonshot/kimi-k2.5 should be gone from the picker (retired by the gateway)');
-  assert.ok(ids.includes('moonshot/kimi-k3'),
-    'moonshot/kimi-k3 (the current flagship) must be in the picker');
+  assert.ok(ids.includes('moonshot/kimi-k3.1-pro'),
+    'moonshot/kimi-k3.1-pro (the current flagship) must be in the picker');
 });
 
 test('kimi: pricing keeps legacy entries for session-cost records', async () => {
@@ -7456,7 +7470,7 @@ test('qwen3.7-max: gateway rates, 1M context, and 65K output are pinned', async 
   const { getContextWindow } = await import('../dist/agent/tokens.js');
   const { getMaxOutputTokens } = await import('../dist/agent/optimize.js');
 
-  assert.deepEqual(MODEL_PRICING['qwen/qwen3.7-max'], { input: 1.475, output: 4.425 });
+  assert.deepEqual(MODEL_PRICING['qwen/qwen3.7-max'], { input: 1.475, output: 4.425, platformFeePercent: 5 });
   assert.equal(getContextWindow('qwen/qwen3.7-max'), 1_000_000,
     'must not fall through to the generic 128k `qwen` fallback');
   assert.equal(getMaxOutputTokens('qwen/qwen3.7-max'), 65_536,
@@ -7653,8 +7667,11 @@ test('shared policy may add shortcuts but never retargets or un-frees a Franklin
   const { getModelCatalog } = await import('../dist/model-catalog.js');
   const { FREE_DEFAULT_MODEL } = await import('../dist/free-models.js');
   const remote = getModelCatalog().shortcuts;
-  assert.equal(remote.opus, 'anthropic/claude-opus-5.5', 'fixture: remote policy retargets opus');
-  assert.equal(resolveModel('opus'), 'anthropic/claude-opus-5');
+  // Franklin's `opus` now agrees with the shared policy (Opus 5.5, 2026-11-27),
+  // so `claude` carries the check: the policy points it at Sonnet 5.5, while
+  // Franklin keeps `claude` following Opus.
+  assert.equal(remote.claude, 'anthropic/claude-sonnet-5.5', 'fixture: remote policy retargets claude');
+  assert.equal(resolveModel('claude'), 'anthropic/claude-opus-5.5');
   assert.equal(resolveModel('free'), FREE_DEFAULT_MODEL);
   const added = Object.keys(remote).find(k => !k.includes('/') && MODEL_SHORTCUTS[k] === remote[k]);
   assert.ok(added, 'at least one remote-only alias is available');
@@ -7662,25 +7679,34 @@ test('shared policy may add shortcuts but never retargets or un-frees a Franklin
 
 test('picker trim: shortcuts for hidden models still resolve (muscle-memory preserved)', async () => {
   const { resolveModel } = await import('../dist/ui/model-picker.js');
-  assert.equal(resolveModel('claude'), 'anthropic/claude-opus-5');
+  assert.equal(resolveModel('claude'), 'anthropic/claude-opus-5.5');
+  // Opus 5 is an explicit pin since `opus` / `claude` moved to Opus 5.5.
+  assert.equal(resolveModel('opus-5'), 'anthropic/claude-opus-5');
   // Opus 4.8 left the visible picker when Opus 5 superseded it at the same
   // price — the explicit pin must keep resolving.
   assert.equal(resolveModel('opus-4.8'), 'anthropic/claude-opus-4.8');
   assert.equal(resolveModel('opus-4.6'), 'anthropic/claude-opus-4.6');
   assert.equal(resolveModel('gpt-5.4'), 'openai/gpt-5.4');
   assert.equal(resolveModel('gpt-5.4-pro'), 'openai/gpt-5.4-pro');
-  assert.equal(resolveModel('o1'), 'openai/o1');
-  assert.equal(resolveModel('o4'), 'openai/o4-mini');
+  // The o-series is retired; the gateway redirects every id to gpt-5.4-mini,
+  // so the pins name what answers (o1/o4-mini since 2026-10-23, o3 12-11).
+  assert.equal(resolveModel('o1'), 'openai/gpt-5.4-mini');
+  assert.equal(resolveModel('o4'), 'openai/gpt-5.4-mini');
+  assert.equal(resolveModel('o3'), 'openai/gpt-5.4-mini');
+  // gpt-5-nano is live and NOT redirected — `nano` keeps it.
   assert.equal(resolveModel('nano'), 'openai/gpt-5-nano');
-  // grok promoted to the public flagship grok-4.5 (2026-07-14) — same
-  // flagship-promotion pattern as kimi → k2.7. Explicit pins still resolve.
-  assert.equal(resolveModel('grok'), 'xai/grok-4.5');
+  // gpt-5-mini retires 2026-12-11 (gateway serves gpt-5.6-luna under it).
+  assert.equal(resolveModel('mini'), 'openai/gpt-5.6-luna');
+  // grok follows the public flagship: grok-4.5 from 2026-07-14, grok-4.7
+  // from 2026-11-27 (same $2/$6). Explicit pins still resolve.
+  assert.equal(resolveModel('grok'), 'xai/grok-4.7');
+  assert.equal(resolveModel('grok-4.5'), 'xai/grok-4.5');
   assert.equal(resolveModel('grok-4.3'), 'xai/grok-4.3');
   // grok-3 / grok-4-0709 / grok-4-1-fast are retired at xAI; the gateway
   // serves them all as grok-4.3 at grok-4.3's rate, so the pins name what
   // answers. `grok-4` is the generation alias and follows `grok`.
   assert.equal(resolveModel('grok-3'), 'xai/grok-4.3');
-  assert.equal(resolveModel('grok-4'), 'xai/grok-4.5');
+  assert.equal(resolveModel('grok-4'), 'xai/grok-4.7');
   assert.equal(resolveModel('grok-fast'), 'xai/grok-4.3');
   assert.equal(resolveModel('grok-4.1'), 'xai/grok-4.3');
   assert.equal(resolveModel('grok-build'), 'xai/grok-build-0.1');
@@ -7690,7 +7716,12 @@ test('catalog picker includes current flagship aliases without duplicate rows', 
   const { PICKER_MODELS_FLAT, resolveModel } = await import('../dist/ui/model-picker.js');
   const ids = new Set(PICKER_MODELS_FLAT.map(m => m.id));
   assert.equal(ids.size, PICKER_MODELS_FLAT.length);
-  for (const alias of ['opus', 'sonnet', 'gpt', 'gemini-3', 'grok']) assert.ok(ids.has(resolveModel(alias)), alias);
+  // Catalog 2026.11.27.1 moved the shared picker's Recommended group to the
+  // new generation (Opus 5.5, Sonnet 5.5, GPT-6.2 Sol, Grok 4.7, Kimi K3.1
+  // Pro), so every bare flagship alias lands on a picker row again.
+  for (const alias of ['gpt', 'gemini-3', 'opus', 'sonnet', 'grok', 'kimi']) {
+    assert.ok(ids.has(resolveModel(alias)), alias);
+  }
 });
 
 // ─── picker ↔ gateway reconciliation ──────────────────────────────────────
@@ -7751,6 +7782,8 @@ test('reconcilePicker: keeps synthetic routing profiles that are not gateway mod
 
 test('reconcilePicker: refreshes price from the gateway but keeps the curated label', async () => {
   const { reconcilePicker, PICKER_CATEGORIES } = await import('../dist/ui/model-picker.js');
+  // Catalog 2026.11.27.1 swapped the Opus 5 row for Opus 5.5, which the bare
+  // `opus` alias names.
   const opus = PICKER_CATEGORIES.flatMap((c) => c.models).find((m) => m.shortcut === 'opus');
   // Gateway reports a price that disagrees with the hardcoded display string.
   const catalog = [gwModel(opus.id, { input: 99, output: 123 })];
@@ -12332,7 +12365,7 @@ test('catalog sync 2026-08-29: GLM-5.3 Flash is priced, sized, vision-tagged and
   const { getContextWindow } = await import('../dist/agent/tokens.js');
   const { isVisionModel } = await import('../dist/router/vision.js');
   const { resolveModel, PICKER_CATEGORIES } = await import('../dist/ui/model-picker.js');
-  assert.deepEqual(MODEL_PRICING['zai/glm-5.3-flash'], { input: 0.15, output: 0.5 });
+  assert.deepEqual(MODEL_PRICING['zai/glm-5.3-flash'], { input: 0.15, output: 0.5, platformFeePercent: 5 });
   assert.equal(getContextWindow('zai/glm-5.3-flash'), 1_000_000);
   assert.equal(isVisionModel('zai/glm-5.3-flash'), true);
   assert.equal(isVisionModel('zai/glm-5.3'), false, 'only the Flash SKU is multimodal in the catalog');
@@ -12341,7 +12374,8 @@ test('catalog sync 2026-08-29: GLM-5.3 Flash is priced, sized, vision-tagged and
   const ids = PICKER_CATEGORIES.flatMap((c) => c.models.map((m) => m.id));
   assert.ok(ids.includes('zai/glm-5.3-flash'), 'GLM-5.3 Flash earns a budget row');
   assert.ok(!ids.includes('google/gemini-2.5-flash'), 'Gemini 2.5 Flash gave up its row (shortcut stays)');
-  assert.equal(resolveModel('gemini-2.5-flash'), 'google/gemini-2.5-flash');
+  // 2.5 Flash retires 2026-12-01; the shortcut names its same-price successor.
+  assert.equal(resolveModel('gemini-2.5-flash'), 'google/gemini-3.5-flash-lite');
 });
 
 test('catalog sync 2026-08-29: hidden-but-served ids stay priced, routable and pinnable', async () => {
@@ -12439,12 +12473,15 @@ test('2026-10 gateway models: explicit shortcuts, prices, context windows, visio
     // so every priced vision model must also be on the static allowlist.
     assert.equal(isVisionModel(id), true, `${id} is vision-capable`);
   }
-  // Bare aliases are not retargeted by this change.
-  assert.equal(resolveModel('opus'), 'anthropic/claude-opus-5');
-  assert.equal(resolveModel('sonnet'), 'anthropic/claude-sonnet-5');
+  // Bare aliases were not retargeted by the 2026-10 additions. The 2026-11-27
+  // generation refresh moved `opus` / `sonnet` to Opus 5.5 / Sonnet 5.5,
+  // `grok` to grok-4.7 and `gpt` to GPT-6.2 Sol (each the same price or
+  // cheaper).
+  assert.equal(resolveModel('opus'), 'anthropic/claude-opus-5.5');
+  assert.equal(resolveModel('sonnet'), 'anthropic/claude-sonnet-5.5');
   assert.equal(resolveModel('fable'), 'anthropic/claude-fable-5');
-  assert.equal(resolveModel('gpt'), 'openai/gpt-5.6-sol');
-  assert.equal(resolveModel('grok'), 'xai/grok-4.5');
+  assert.equal(resolveModel('gpt'), 'openai/gpt-6.2-sol');
+  assert.equal(resolveModel('grok'), 'xai/grok-4.7');
   // GPT-5.6 Sol / Sol Pro were cut to $4/$20 on 2026-08-21.
   assert.equal(MODEL_PRICING['openai/gpt-5.6-sol'].input, 4);
   assert.equal(MODEL_PRICING['openai/gpt-5.6-sol-pro'].output, 20);
@@ -13141,7 +13178,7 @@ test('2026-10-20: bare flash / glm follow their flagships, price-neutral and on 
 test('2026-10-20: deepseek-v4.1-flash is priced and pinnable; the dead nvidia DeepSeek SKUs are not free', async () => {
   const { resolveModel } = await import('../dist/ui/model-picker.js');
   const { MODEL_PRICING } = await import('../dist/pricing.js');
-  assert.deepEqual(MODEL_PRICING['deepseek/deepseek-v4.1-flash'], { input: 0.14, output: 0.28 });
+  assert.deepEqual(MODEL_PRICING['deepseek/deepseek-v4.1-flash'], { input: 0.14, output: 0.28, platformFeePercent: 5 });
   assert.equal(resolveModel('deepseek-v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   assert.equal(resolveModel('v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   // Both chains list it (sol.blockrun.ai since 2026-10-20), so the bare alias
@@ -13194,4 +13231,34 @@ test('modalCreatePriceUsd bills a lifetime above 300 s hourly at any size, CPU i
   // says flat, and flatFloor marks that the flat-eligibility rule does not apply.
   assert.deepEqual(modalCreatePricing('T4', 8, undefined, 10), { priceUsd: 0.05, model: 'flat', flatFloor: true });
   assert.deepEqual(modalCreatePricing('T4', 1, 1024, 300), { priceUsd: 0.05, model: 'flat' }, 'genuinely flat-eligible: no floor flag');
+});
+
+test('proxy streaming usage reads input_tokens from message_start', async () => {
+  const { parseStreamUsage } = await import('../dist/proxy/server.js');
+  const sse = [
+    'event: message_start',
+    'data: {"type":"message_start","message":{"id":"m","usage":{"input_tokens":1234,"output_tokens":1}}}',
+    'event: message_delta',
+    'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":56}}',
+    'data: [DONE]',
+  ].join('\n');
+  assert.deepEqual(parseStreamUsage(sse), { inputTokens: 1234, outputTokens: 56 });
+});
+
+test('MCP client follows nextCursor across tools/list and resources/list pages', async () => {
+  const { connectMcpServers, disconnectMcpServers, listMcpServers } = await import('../dist/mcp/client.js');
+  const script = fileURLToPath(new URL('./fixtures/mcp-paginated-server.mjs', import.meta.url));
+  try {
+    const caps = await connectMcpServers({
+      mcpServers: { paged: { transport: 'stdio', command: process.execPath, args: [script] } },
+    });
+    const names = caps.map(c => c.spec.name).join('\n');
+    assert.match(names, /first/);
+    assert.match(names, /second/, 'tool from the second page is registered');
+    assert.equal(listMcpServers().find(s => s.name === 'paged').filtered, 0);
+    assert.match(names, /read_alpha/);
+    assert.match(names, /read_beta/, 'resource from the second page is registered');
+  } finally {
+    await disconnectMcpServers();
+  }
 });
