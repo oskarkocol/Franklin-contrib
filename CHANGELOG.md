@@ -1,5 +1,144 @@
 # Changelog
 
+## Franklin Agent 3.49.39 — GPT Image 2 is the ImageGen default; GPT Image 1 retired
+
+GPT Image 1's provider shut it down on 2026-10-23, and the BlockRun gateways
+now refuse it with 400 `model_retired` before payment. ImageGen still used it
+for every text-to-image call that named no model.
+
+- **Text-to-image defaults to `openai/gpt-image-2`**, the model edits
+  already used. A default square image now costs $0.06 instead of $0.02.
+  Franklin draws gpt-image-2 at 1024x1024 (other sizes time out at the
+  gateway), so for a wide or tall image name a model that serves it.
+- **`openai/gpt-image-1` is refused before paying**, full or bare id, with
+  the gateway's wording and a pointer to `openai/gpt-image-2`. It is never
+  swapped for another model, which would bill for a model you did not ask
+  for. An edit that names it is told the model is retired rather than that
+  it "does not support reference images".
+- GPT Image 1 is gone from the edit and mask lists, the size and price
+  tables, the ImageGen tool description, the Desktop size whitelist and the
+  README.
+
+## Franklin Agent 3.49.38 — ElevenLabs Music v2.5, exact-fit wallet holds, four community fixes
+
+ElevenLabs Music v2.5 joins MusicGen and the Desktop music picker (#274), and
+four fixes from outside contributors ship: thank you, @dhyabi2 and
+@pcbeingused33.
+
+- **ElevenLabs Music v2.5** (`elevenlabs/music-v2.5`). $0.0025 per second of
+  the requested `duration_seconds` (5-240, default 30); the track comes back
+  at exactly that length in ~3-7 seconds. It takes no `lyrics` (describe the
+  song in the prompt). Served on Base, Solana and the account rail, not on
+  Arc, so the Desktop picker offers it only there.
+- **Per-second music is booked at the length that is billed.** MusicGen
+  always sends the length it booked (30 s when none is given), so the amount
+  recorded in stats and content budgets is the amount charged. A model this
+  build has no price for is booked at its live catalog price; with no
+  catalog row it is booked at the dearest track any known model can cost.
+  The retired `minimax/music-2.5` is booked as 2.5+, which the gateway
+  serves in its place.
+- **Wallet holds that exactly fit the balance are granted** (#271,
+  @dhyabi2). Reservation headroom is compared in whole micro-dollars, so a
+  $0.30 balance now covers three $0.10 holds; float drift used to refuse the
+  third and report "Insufficient".
+- **AskUser options stay in the scrollable dialog** (#270, @pcbeingused33).
+  The question and every wrapped option scroll together, so a long option
+  list no longer pushes the heading and question off the top of the screen.
+- **`franklin usage` says when the ledger was cut off** (#268,
+  @pcbeingused33). When the 40-page read cap stops paging with rows left,
+  the console says the totals are partial and `--json` carries
+  `truncated: true`.
+- **`franklin logs --follow` works when only the rotated log exists**
+  (#267, @pcbeingused33). It used to exit with ENOENT; it now prints the
+  archive and waits for the new log.
+- **README refreshed against the current code** (#275, #276): Smart Router,
+  media models, slash commands and model shortcuts, a Run it anywhere
+  section (Desktop, VS Code, Telegram, Slack, Proxy mode), and a
+  contributors section with everyone who shipped code or a report that
+  changed it.
+- **Desktop CI is green again.** The `use-franklin-chat` test's socket mock
+  gained the methods `useWallet()` now calls.
+
+## Franklin Agent 3.49.37 — Google Lyria music models
+
+The gateways serve two Google Lyria music models from 2026-12-03, next to
+MiniMax. Same endpoint and request shape (#272).
+
+- **Pick Lyria in the Desktop music picker.** `google/lyria-3.5` and
+  `google/lyria-3-clip` follow `minimax/music-2.5+`, which stays first as the
+  default. On an Arc wallet the two Lyria entries are hidden, because
+  arc.blockrun.ai does not serve them yet; a Lyria pick made on another chain
+  falls back to MiniMax there. The account rail keeps them.
+- **MusicGen names all three models.** Its description and `model` parameter
+  list each with its per-track price, length and generation time: MiniMax
+  $0.20 (~3 min), Lyria 3.5 $0.08 (length follows `duration_seconds`
+  roughly), Lyria 3 Clip $0.04 (always 30s); Base adds the $0.001 fee. A
+  prompt the model's content policy refuses gets a 400 and is not charged.
+- **`duration_seconds` is a whole number from 5 to 240**, the gateway's range,
+  and is sent whenever it is given (a falsy value used to be dropped). A value
+  outside the range is refused before any request.
+- **Each model is booked at its own price.** The fallback used to be MiniMax's
+  retired $0.1575 for every model, which booked a Lyria song at $0.1575 in
+  stats and content budgets. It is now per model, and an unknown id falls back
+  to the dearest. The reported length falls back per model too (clip 30s,
+  Lyria 3.5 "length not reported", MiniMax 180s).
+
+## Franklin Agent 3.49.36 — model catalog 2026.12.01.1; no media markup
+
+Bump @blockrun/model-catalog to 8405f82 (catalog 2026.12.01.1; root and
+Desktop pins).
+
+- **Gemini 4 Argon and Carbon at $4/$20 in the bundled catalog too.** The
+  offline snapshot now matches the gateways (Google's standard rate from
+  2026-12-01), so a cold start no longer estimates either model at half.
+- **No platform fee, no media markup.** The gateways dropped their 5% chat
+  platform fee and 5% media markup on 2026-11-30. Chat rows now publish
+  `platform_fee_percent: 0`, and `GATEWAY_MARGIN` is 1, so image, video,
+  music, speech and sound-effect estimates no longer add 5%. Every paid call
+  still adds the flat $0.001 transaction fee on Base.
+
+## Franklin Agent 3.49.35 — Gemini 4 Argon and Carbon at $4/$20 (2026-12-01)
+
+Google's introductory $2/$10 rate for Gemini 4 Argon and Carbon ended on
+2026-11-30. From 2026-12-01 the gateways bill both at $4/$20 per 1M tokens
+(cached input $0.20).
+
+- **Static fallback prices follow.** `src/pricing.ts` prices
+  `google/gemini-4-argon` at $4/$20 instead of $2/$10, and adds
+  `google/gemini-4-carbon` at $4/$20. Carbon is not in the bundled
+  model-catalog snapshot and had no static row, so before the live catalog
+  loaded its spend was estimated at $0.
+- A live session reads the gateway's own catalog price, which overrides this
+  table. The bundled model-catalog snapshot still lists Argon at $2/$10; it
+  moves when model-catalog is re-synced from the repriced gateways.
+
+## Franklin Agent 3.49.34 — the chat scrolls, and dialogs stay readable
+
+Interactive mode now runs in the terminal's alternate screen with its own
+scrollable chat, from an outside contribution by 0xCheetah1 (#264), finished
+and hardened in #265.
+
+- **Scroll the chat.** Mouse wheel, PgUp and PgDn page back through the whole
+  conversation, mid-turn included, and the composer stays pinned at the bottom.
+  `FRANKLIN_MOUSE=0` turns mouse reporting off if you prefer plain
+  click-drag selection (Shift/Option-drag works either way); PgUp/PgDn keep
+  working.
+- **Approvals you can read before answering.** A long permission request or
+  trade plan scrolls inside its dialog with "more above / more below"
+  markers, and its options wrap in full instead of being cut off, so a trade
+  cap is never hidden behind a truncated label.
+- **Chinese, Japanese, Korean and emoji wrap by display width**, so long
+  replies no longer lose or overwrite characters.
+- **Mouse events never leak into what you type**, in the composer, vim mode
+  or an ask-user answer.
+- **Startup notices (wallet, MCP, resume, update hint) appear in the chat**
+  instead of being hidden behind the alternate screen.
+- **`--continue` shows the full earlier conversation**, every message at full
+  length, not a 10-line summary.
+- **Kimi K3.1 Pro gets its real 1M context window and 64K output cap** even
+  with a cold catalog cache (it was compacting ~8x early at a blind 128K), and
+  the retired K2.x shortcuts follow K3.1 Pro like `kimi` does (#263).
+
 ## Franklin Agent 3.49.33 — router-core 92f77ec (funded re-probe), model catalog 2026.11.27.1
 
 Bump @blockrun/router-core to 92f77ec and @blockrun/model-catalog to 3d1ed5f

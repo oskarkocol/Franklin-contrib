@@ -1,12 +1,17 @@
 /**
- * Music Generation capability — generate ~3-minute MP3 tracks via the
- * BlockRun `/v1/audio/generations` endpoint. Uses x402 payment (Base
- * or Solana) and shares the same pattern as VideoGen.
+ * Music Generation capability — generate MP3 tracks via the BlockRun
+ * `/v1/audio/generations` endpoint. Uses x402 payment (Base or Solana)
+ * and shares the same pattern as VideoGen.
  *
- * Default model `minimax/music-2.5+` bills $0.1575/call and returns a
- * ~3-minute track regardless of duration hint. Generation takes 1-3
- * minutes — the HTTP connection stays open until the upstream job
- * finishes, so the caller issues a single POST and waits.
+ * Models (Base adds its $0.001 fee to each):
+ * - `minimax/music-2.5+` (default): $0.20, a ~3-minute track whatever the
+ *   duration hint; generation takes 1-3 minutes.
+ * - `google/lyria-3.5`: $0.08, songs up to a few minutes whose length
+ *   follows `duration_seconds` approximately; ~15-60 seconds.
+ * - `google/lyria-3-clip`: $0.04, always a 30-second clip; ~15 seconds.
+ * - `elevenlabs/music-v2.5`: $0.0025 PER SECOND of `duration_seconds`
+ *   (default 30), exactly that length; ~3-7 seconds. No lyrics.
+ * A fast track comes back on the POST; a slow one answers 202 + poll_url.
  *
  * The generated URL is time-limited (~24h) from the upstream CDN, so
  * the tool downloads the MP3 to disk immediately and stores the local
@@ -53,22 +58,102 @@ export interface MusicGenDeps {
 }
 
 const DEFAULT_MODEL = 'minimax/music-2.5+';
-// Flat per-track price for the default model — already margin-inclusive
-// ($0.15/track × 1.05 gateway margin). Fallback when the catalog is unavailable.
-const PRICE_USD = 0.1575;
+// Flat per-track charge on Base (price + the $0.001 fee) for each known model,
+// used when the catalog is unavailable. MiniMax's $0.20 is the gateways' fixed
+// final price; Lyria is Google's list price (2026-12-03). An unknown model
+// falls back to the dearest row, so it can never be undercounted.
+const PRICE_USD: Record<string, number> = {
+  'minimax/music-2.5+': 0.2,
+  'google/lyria-3.5': 0.081,
+  'google/lyria-3-clip': 0.041,
+};
+// Per-second models: the gateway bills rate x the REQUESTED duration_seconds
+// (ElevenLabs Music v2.5, 2026-12-03: $0.0025/s, + Base's $0.001 fee; the
+// unpaid 402 for 60 s is $0.151). Rate in micro-USD so the product is exact.
+const PER_SECOND_MICRO_USD: Record<string, number> = {
+  'elevenlabs/music-v2.5': 2500,
+};
+/** The gateway's default length for a per-second music model when none is sent. */
+export const DEFAULT_PER_SECOND_MUSIC_DURATION = 30;
+/** Base's per-transaction fee on top of a per-second price, in micro-USD. */
+const MUSIC_TX_FEE_MICRO_USD = 1000;
+
+// The legacy minimax/music-2.5 left the catalog; the gateway remaps it to 2.5+
+// and charges 2.5+'s price, so it is booked as 2.5+, not as an unknown id.
+const MUSIC_ALIASES: Record<string, string> = { 'minimax/music-2.5': 'minimax/music-2.5+' };
+function canonicalMusicModel(modelId: string): string {
+  return Object.hasOwn(MUSIC_ALIASES, modelId) ? MUSIC_ALIASES[modelId] : modelId;
+}
+
+/** Whether `modelId` is billed per second of the requested duration_seconds. */
+export function isPerSecondMusicModel(modelId: string): boolean {
+  return Object.hasOwn(PER_SECOND_MICRO_USD, modelId);
+}
+
+/** The seconds a per-second model bills: the requested length, the gateway default when none. */
+function billedSeconds(durationSeconds?: number | null): number {
+  return durationSeconds ?? DEFAULT_PER_SECOND_MUSIC_DURATION;
+}
+
+/**
+ * The fallback for `modelId` at `durationSeconds`: the flat per-track price,
+ * or rate x seconds + the fee for a per-second model. An unknown model books
+ * the dearest track any known model could cost (ElevenLabs at 240 s, above
+ * MiniMax's flat $0.20), so it can never be undercounted.
+ */
+function fallbackMusicPrice(modelId: string, durationSeconds?: number | null): number {
+  if (isPerSecondMusicModel(modelId)) {
+    return (PER_SECOND_MICRO_USD[modelId] * billedSeconds(durationSeconds) + MUSIC_TX_FEE_MICRO_USD) / 1e6;
+  }
+  if (Object.hasOwn(PRICE_USD, modelId)) return PRICE_USD[modelId];
+  return Math.max(
+    ...Object.values(PRICE_USD),
+    ...Object.keys(PER_SECOND_MICRO_USD).map((id) => fallbackMusicPrice(id, MAX_DURATION_SECONDS)),
+  );
+}
 
 /**
  * Resolve the per-track USD cost for the budget check + asset record. The `model`
  * param is caller-selectable, so a pricier non-default music model would be
  * charged its real price by the gateway but counted at the flat default
  * otherwise — the same undercount class the ImageGen/VideoGen fixes close. Take
- * the higher of the live catalog price (already margin-inclusive via
- * estimateCostUsd) and the flat PRICE_USD. Exported for tests.
+ * the higher of the live catalog price (already fee-inclusive via
+ * estimateCostUsd) and that model's own fallback — not the default's, which
+ * would book a $0.04 Lyria clip at MiniMax's $0.20. A per-second model
+ * (ElevenLabs) is priced at the requested `durationSeconds` (the gateway's 30
+ * when omitted) on both sides: the catalog carries no default length, and
+ * estimateCostUsd's generic 8 s would undercount a 30 s track. Exported for tests.
  */
-export function resolveMusicUnitCost(catalogModel: GatewayModel | null): number {
-  const catalogUsd = catalogModel ? estimateCostUsd(catalogModel, {}) : 0;
-  return Math.max(catalogUsd, PRICE_USD);
+export function resolveMusicUnitCost(
+  catalogModel: GatewayModel | null,
+  requestedModelId: string = catalogModel?.id ?? DEFAULT_MODEL,
+  durationSeconds?: number | null,
+): number {
+  const modelId = canonicalMusicModel(requestedModelId);
+  const seconds = isPerSecondMusicModel(modelId) || catalogModel?.billing_mode === 'per_second'
+    ? billedSeconds(durationSeconds)
+    : undefined;
+  const catalogUsd = catalogModel ? estimateCostUsd(catalogModel, seconds !== undefined ? { duration_seconds: seconds } : {}) : 0;
+  // A model this build has no row for has no fallback of its own: a live
+  // catalog price is the price; with no catalog row, or one that prices it at
+  // $0 (an unrecognised billing_mode estimates to 0), it is booked at the
+  // dearest track any known model could cost.
+  const known = isPerSecondMusicModel(modelId) || Object.hasOwn(PRICE_USD, modelId);
+  if (!known && catalogUsd > 0) return catalogUsd;
+  return Math.max(catalogUsd, fallbackMusicPrice(modelId, durationSeconds));
 }
+
+/** What to report when the gateway gives no duration. */
+function fallbackDurationSeconds(modelId: string, durationSeconds?: number | null): number | undefined {
+  // ElevenLabs returns exactly the length requested (and billed).
+  if (isPerSecondMusicModel(modelId)) return billedSeconds(durationSeconds);
+  if (modelId === 'google/lyria-3-clip') return 30;
+  if (modelId === 'google/lyria-3.5') return undefined;
+  return 180;
+}
+/** duration_seconds range on /v1/audio/generations. */
+const MIN_DURATION_SECONDS = 5;
+const MAX_DURATION_SECONDS = 240;
 // MiniMax generation is 1-3 minutes + small buffer for payment + download.
 const GEN_TIMEOUT_MS = 240_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
@@ -89,6 +174,18 @@ function buildExecute(deps: MusicGenDeps) {
       };
     }
 
+    // The gateway's own range (z.number().int().min(5).max(240)); it answers
+    // anything else with a 400 before payment, so refuse it here first.
+    if (
+      duration_seconds != null &&
+      (!Number.isInteger(duration_seconds) || duration_seconds < MIN_DURATION_SECONDS || duration_seconds > MAX_DURATION_SECONDS)
+    ) {
+      return {
+        output: `Error: duration_seconds must be a whole number from ${MIN_DURATION_SECONDS} to ${MAX_DURATION_SECONDS}; got ${JSON.stringify(duration_seconds)}. ${noChargeNote()}`,
+        isError: true,
+      };
+    }
+
     const musicModel = model || DEFAULT_MODEL;
 
     // Resolve the per-track cost ONCE (catalog price if available, else the flat
@@ -98,7 +195,11 @@ function buildExecute(deps: MusicGenDeps) {
     try {
       musicCatalogModel = await findModel(musicModel);
     } catch { /* catalog unreachable — resolveMusicUnitCost falls back to PRICE_USD */ }
-    const trackCostUsd = resolveMusicUnitCost(musicCatalogModel);
+    const trackCostUsd = resolveMusicUnitCost(musicCatalogModel, musicModel, duration_seconds);
+    // A per-second model is billed on the length it is asked for: send the
+    // length booked above, so an omitted one cannot be billed on a gateway
+    // default that moved after this estimate.
+    const requestedSeconds = isPerSecondMusicModel(musicModel) ? billedSeconds(duration_seconds) : duration_seconds;
 
     if (contentId && deps.library) {
       const content = deps.library.get(contentId);
@@ -133,7 +234,7 @@ function buildExecute(deps: MusicGenDeps) {
       prompt,
       ...(instrumental !== undefined ? { instrumental } : {}),
       ...(lyrics ? { lyrics } : {}),
-      ...(duration_seconds ? { duration_seconds } : {}),
+      ...(requestedSeconds != null ? { duration_seconds: requestedSeconds } : {}),
     });
 
     const headers: Record<string, string> = {
@@ -258,7 +359,7 @@ function buildExecute(deps: MusicGenDeps) {
 
       const fileSize = fs.statSync(outPath).size;
       const sizeMB = (fileSize / 1_048_576).toFixed(1);
-      const dur = track.duration_seconds ?? 180;
+      const dur = track.duration_seconds ?? fallbackDurationSeconds(musicModel, requestedSeconds);
       const lyricsPreview = track.lyrics
         ? `\n\n**Generated lyrics:**\n\n${track.lyrics.slice(0, 600)}${track.lyrics.length > 600 ? '\n...' : ''}`
         : '';
@@ -290,7 +391,7 @@ function buildExecute(deps: MusicGenDeps) {
 
       return {
         output:
-          `Track saved to ${outPath} (${sizeMB}MB, ${dur}s, ${musicModel})\n` +
+          `Track saved to ${outPath} (${sizeMB}MB, ${dur !== undefined ? `${dur}s` : 'length not reported'}, ${musicModel})\n` +
           `Prompt sent: ${prompt}\n\n` +
           `Open with: open ${outPath}${lyricsPreview}${contentSummary}`,
       };
@@ -383,13 +484,19 @@ export function createMusicGenCapability(deps: MusicGenDeps = {}): CapabilityHan
     spec: {
       name: 'MusicGen',
       description:
-        "Generate a ~3-minute MP3 track from a text prompt (plus optional " +
-        "lyrics or instrumental flag). Calls BlockRun's /v1/audio/generations. " +
-        "Costs $0.1575 per call — bills a flat rate, MiniMax ignores " +
-        "duration hints and always returns ~3 min. Generation takes 1–3 " +
-        "minutes. ALWAYS confirm with the user before calling — music is " +
-        "expensive and slow. Pass contentId to attach to a Content piece " +
-        "(budget is checked before paying).",
+        "Generate an MP3 track from a text prompt (plus optional lyrics or " +
+        "instrumental flag). Calls BlockRun's /v1/audio/generations. Price " +
+        "(Base adds $0.001): minimax/music-2.5+ (default) $0.20 per track, " +
+        "always ~3 min, takes 1–3 minutes; google/lyria-3.5 $0.08 per track, " +
+        "length follows duration_seconds roughly, takes ~15–60s, returns " +
+        "timestamped lyrics; google/lyria-3-clip $0.04 per track, always 30s, " +
+        "takes ~15s; elevenlabs/music-v2.5 $0.0025 per second of " +
+        "duration_seconds (default 30), exactly that length, takes ~3–7s, " +
+        "takes NO lyrics (describe the song in the prompt) and is not on Arc. " +
+        "A prompt refused by the model's content policy gets a 400 " +
+        "and is not charged. ALWAYS confirm with the user before calling. " +
+        "Pass contentId to attach to a Content piece (budget is checked " +
+        "before paying).",
       input_schema: {
         type: 'object',
         properties: {
@@ -397,10 +504,10 @@ export function createMusicGenCapability(deps: MusicGenDeps = {}): CapabilityHan
             'The music model sees ONLY this text, never the conversation: when the user refers to earlier messages, ' +
             'write those details into the prompt.' },
           output_path: { type: 'string', description: 'Where to save the MP3. Default: generated-<timestamp>.mp3' },
-          model: { type: 'string', description: 'Music model. Default: minimax/music-2.5+' },
+          model: { type: 'string', description: 'Music model: minimax/music-2.5+ (default), google/lyria-3.5, google/lyria-3-clip or elevenlabs/music-v2.5 (per second, no lyrics).' },
           instrumental: { type: 'boolean', description: 'No vocals. Cannot combine with `lyrics`.' },
           lyrics: { type: 'string', description: 'Custom lyrics. Cannot combine with `instrumental: true`.' },
-          duration_seconds: { type: 'number', description: 'Duration hint (ignored by MiniMax — always ~3 min).' },
+          duration_seconds: { type: 'integer', minimum: MIN_DURATION_SECONDS, maximum: MAX_DURATION_SECONDS, description: 'Target length in seconds (5-240). elevenlabs/music-v2.5 returns exactly this and is billed per second of it (default 30); google/lyria-3.5 follows it roughly; MiniMax is always ~3 min and the Lyria clip always 30s.' },
           contentId: { type: 'string', description: 'Optional Content id to attach and budget against.' },
         },
         required: ['prompt'],

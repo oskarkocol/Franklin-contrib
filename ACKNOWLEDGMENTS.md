@@ -9,12 +9,13 @@ Merged pull requests from outside the core team.
 | Contributor | What shipped |
 |-------------|--------------|
 | [@KillerQueen-Z](https://github.com/KillerQueen-Z) | Typed Phone & Voice tools (#58), permissions classifier + VoiceStatus polling (#59), inline-paste threshold (#60), voicemail controls (#61), PredictionMarket / Predexon v2 schema realignment + agent-loop retry guard (#62), and a long run of follow-up fixes |
-| [@0xCheetah1](https://github.com/0xCheetah1) / [@TheCheetah11](https://github.com/TheCheetah11) | Expanded model picker catalog (#106), hook stdin EPIPE handling (#105), Llama alias + roleplayed-tool-call fix (#101), image paste fallback (#78), instant terminal return on exit (#47), Playwright accessibility type regression (#9) |
+| [@0xCheetah1](https://github.com/0xCheetah1) (formerly @TheCheetah11) | Expanded model picker catalog (#106), hook stdin EPIPE handling (#105), Llama alias + roleplayed-tool-call fix (#101), image paste fallback (#78), instant terminal return on exit (#47), Playwright accessibility type regression (#9) |
 | [@Daisuke134](https://github.com/Daisuke134) | `/market` command + `agent_talent` tool, rebased onto current main (#99) |
 | [@samsamtrum](https://github.com/samsamtrum) | Reject Jupiter swap amounts below token precision (#89) |
 | [@BeneficialVast1048](https://github.com/BeneficialVast1048) | VoiceCall `interruption_threshold` + `model` controls (#66) |
 | [@TateLyman](https://github.com/TateLyman) | Test runner fix for file URL paths with spaces (#57) |
-| [@pcbeingused333](https://github.com/pcbeingused333) | MCP `tools/list` / `resources/list` pagination (#253), streaming proxy input-token usage (#252), incremental UTF-8 decoding in proxy, Bash and MCP stderr streams (#247) |
+| [@pcbeingused33](https://github.com/pcbeingused33) | AskUser options kept inside the scrollable dialog (#270), `franklin usage` flags a ledger cut off at the page cap (#268), `logs --follow` when only the rotated log exists (#267), MCP `tools/list` / `resources/list` pagination (#253), streaming proxy input-token usage (#252), incremental UTF-8 decoding in proxy, Bash and MCP stderr streams (#247) |
+| [@dhyabi2](https://github.com/dhyabi2) | Wallet reservation headroom compared in micro-dollars, so holds that exactly fit the balance are no longer refused (#271) |
 
 ## Bug reports and design input
 
@@ -27,6 +28,7 @@ Issues that were correct, specific, and changed the code.
 | [@GentechLabs](https://github.com/GentechLabs) | #129 — parallel PR for the same bug; the `paidRequestDispatched` tracking in `postWithPayment` follows their approach | Superseded by #138, which adds the bounded grace window |
 | [@KillerQueen-Z](https://github.com/KillerQueen-Z) | #119 — legacy Solana wallet migration must not silently change the active address; plus #5, #10, #12, #51, #52, #65 on gateway tool-call conversion, vision payloads, and image-to-image | #119 tracked as a wallet enhancement; the rest shipped |
 | [@Zambala108](https://github.com/Zambala108) | #73 — five `cache_control` breakpoints on multi-turn tool sessions (HTTP 400); #74 — stream-idle timeout shorter than reasoning-model first-token latency | Both fixed |
+| [@Rosecheng7](https://github.com/Rosecheng7) | #185 — image, video and music prompts lost the earlier context they referred to | Fixed in #193: media prompts now carry the context they refer to |
 | [@jackinehu](https://github.com/jackinehu) | #69 — should autonomous x402 payments have a pre-spend risk hook? | Became the `PreSpend` lifecycle hook |
 | [@RenatoFloreon](https://github.com/RenatoFloreon) | #17 — conversion audit idea | Informed the audit-batch tooling |
 

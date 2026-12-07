@@ -4207,12 +4207,11 @@ test('estimateImageCostUsd: dall-e-3 wide/tall formats are $0.08', async () => {
   assert.equal(estimateImageCostUsd('openai/dall-e-3', '1024x1792'), 0.08);
 });
 
-test('estimateImageCostUsd: gpt-image-1 mirrors gateway base prices by size', async () => {
+test('estimateImageCostUsd: retired gpt-image-1 has no price row', async () => {
   const { estimateImageCostUsd } = await import('../dist/content/image-pricing.js');
-  // Base prices from blockrun src/lib/models.ts IMAGE_MODELS.
-  assert.equal(estimateImageCostUsd('openai/gpt-image-1', '1024x1024'), 0.02);
-  assert.equal(estimateImageCostUsd('openai/gpt-image-1', '1536x1024'), 0.04);
-  assert.equal(estimateImageCostUsd('openai/gpt-image-1', '1024x1536'), 0.04);
+  // Retired 2026-10-23; the gateways refuse it before payment, so nothing is
+  // ever charged for it and a phantom price would only skew budgets.
+  assert.equal(estimateImageCostUsd('openai/gpt-image-1', '1024x1024'), 0);
 });
 
 test('estimateImageCostUsd: gpt-image-2 and Google edit models are priced by size', async () => {
@@ -4226,7 +4225,7 @@ test('estimateImageCostUsd: gpt-image-2 and Google edit models are priced by siz
 
 test('estimateImageCostUsd: cost scales with n (count)', async () => {
   const { estimateImageCostUsd } = await import('../dist/content/image-pricing.js');
-  assert.equal(estimateImageCostUsd('openai/gpt-image-1', '1024x1024', 3), 0.06);
+  assert.equal(estimateImageCostUsd('openai/gpt-image-2', '1024x1024', 3), 0.18);
   // Default n is 1.
   assert.equal(estimateImageCostUsd('openai/gpt-image-2', '1024x1024'), 0.06);
 });
@@ -5889,32 +5888,32 @@ test('dynamic tool visibility: FRANKLIN_DYNAMIC_TOOLS=0 opts out of the split', 
   }
 });
 
-test('gateway-models: estimateCostUsd dispatches per billing_mode with 5% margin + $0.001 fee', async () => {
+test('gateway-models: estimateCostUsd dispatches per billing_mode with the media margin (1 since 2026-11-30) + $0.001 fee', async () => {
   const { estimateCostUsd } = await import('../dist/gateway-models.js');
   // Every paid charge carries the flat $0.001 gateway transaction fee on top
-  // of the 5% margin (upstream transaction-fee.ts; $0 stays $0).
+  // of the media margin, which is 1 since 2026-11-30 (upstream transaction-fee.ts; $0 stays $0).
   const FEE = 0.001;
 
-  // per_image: base * quantity * 1.05 + fee
+  // per_image: base * quantity + fee
   const perImage = { id: 'openai/gpt-image-2', name: 'GPT Image 2', billing_mode: 'per_image', categories: ['image'], pricing: { per_image: 0.06 } };
-  assert.equal(estimateCostUsd(perImage, { quantity: 1 }), +(0.06 * 1.05 + FEE).toFixed(6));
-  assert.equal(estimateCostUsd(perImage, { quantity: 3 }), +(0.06 * 3 * 1.05 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(perImage, { quantity: 1 }), +(0.06 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(perImage, { quantity: 3 }), +(0.06 * 3 + FEE).toFixed(6));
 
-  // per_second: base * duration * 1.05 + fee, honors user override
+  // per_second: base * duration + fee, honors user override
   const perSecond = { id: 'bytedance/seedance-2.0-fast', name: 'Seedance Fast', billing_mode: 'per_second', categories: ['video'],
                      pricing: { per_second: 0.15, default_duration_seconds: 5, max_duration_seconds: 10 } };
-  assert.equal(estimateCostUsd(perSecond, { duration_seconds: 5 }), +(0.15 * 5 * 1.05 + FEE).toFixed(6));
-  assert.equal(estimateCostUsd(perSecond, { duration_seconds: 10 }), +(0.15 * 10 * 1.05 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(perSecond, { duration_seconds: 5 }), +(0.15 * 5 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(perSecond, { duration_seconds: 10 }), +(0.15 * 10 + FEE).toFixed(6));
   // Falls back to default_duration_seconds when unspecified
-  assert.equal(estimateCostUsd(perSecond, {}), +(0.15 * 5 * 1.05 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(perSecond, {}), +(0.15 * 5 + FEE).toFixed(6));
 
   // per_track
   const perTrack = { id: 'minimax/music-2.5+', name: 'Minimax Music', billing_mode: 'per_track', categories: ['music'], pricing: { per_track: 0.15 } };
-  assert.equal(estimateCostUsd(perTrack), +(0.15 * 1.05 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(perTrack), +(0.15 + FEE).toFixed(6));
 
   // flat
   const flat = { id: 'zai/glm-5.1', name: 'GLM-5.1', billing_mode: 'flat', categories: ['chat'], pricing: { flat: 0.001 } };
-  assert.equal(estimateCostUsd(flat), +(0.001 * 1.05 + FEE).toFixed(6));
+  assert.equal(estimateCostUsd(flat), +(0.001 + FEE).toFixed(6));
 
   // free always zero
   const free = { id: 'nvidia/glm-4.7', name: 'GLM-4.7', billing_mode: 'free', categories: ['chat'], pricing: { input: 0, output: 0 } };
@@ -6750,15 +6749,16 @@ test('imagegen: resolveReferenceImage rejects unsupported extensions and oversiz
 test('imagegen: EDIT_SUPPORTED_MODELS mirrors the gateway edit models', async () => {
   const { EDIT_SUPPORTED_MODELS, MASK_SUPPORTED_MODELS } = await import('../dist/tools/imagegen.js');
   // OpenAI gpt-image-* and Google Nano Banana both support image2image.
-  assert.ok(EDIT_SUPPORTED_MODELS.has('openai/gpt-image-1'));
   assert.ok(EDIT_SUPPORTED_MODELS.has('openai/gpt-image-2'));
+  // Retired: refused before these lists are consulted.
+  assert.ok(!EDIT_SUPPORTED_MODELS.has('openai/gpt-image-1'));
   assert.ok(EDIT_SUPPORTED_MODELS.has('google/nano-banana'));
   assert.ok(EDIT_SUPPORTED_MODELS.has('google/nano-banana-pro'));
   // Not an edit model.
   assert.ok(!EDIT_SUPPORTED_MODELS.has('xai/grok-imagine-image-pro'));
   // Mask inpainting stays OpenAI-only.
-  assert.ok(MASK_SUPPORTED_MODELS.has('openai/gpt-image-1'));
   assert.ok(MASK_SUPPORTED_MODELS.has('openai/gpt-image-2'));
+  assert.ok(!MASK_SUPPORTED_MODELS.has('openai/gpt-image-1'));
   assert.ok(!MASK_SUPPORTED_MODELS.has('google/nano-banana'));
   assert.ok(!MASK_SUPPORTED_MODELS.has('google/nano-banana-pro'));
 });
@@ -6767,8 +6767,9 @@ test('imagegen: IMAGE_MODEL_SIZES mirrors gateway size sets (no DALL-E 1792 size
   const { IMAGE_MODEL_SIZES } = await import('../dist/tools/imagegen.js');
   // gpt-image models use 1536 variants, NOT the DALL-E 3 1792 sizes — the bug
   // this fixes is the tool advertising 1792x1024 which gpt-image rejects.
-  assert.deepEqual(IMAGE_MODEL_SIZES['openai/gpt-image-1'], ['1024x1024', '1536x1024', '1024x1536']);
-  assert.ok(!IMAGE_MODEL_SIZES['openai/gpt-image-1'].includes('1792x1024'));
+  assert.deepEqual(IMAGE_MODEL_SIZES['openai/gpt-image-2'], ['1024x1024', '1536x1024', '1024x1536']);
+  assert.ok(!IMAGE_MODEL_SIZES['openai/gpt-image-2'].includes('1792x1024'));
+  assert.equal(IMAGE_MODEL_SIZES['openai/gpt-image-1'], undefined);
   assert.deepEqual(IMAGE_MODEL_SIZES['google/nano-banana'], ['1024x1024']);
   assert.deepEqual(IMAGE_MODEL_SIZES['google/nano-banana-pro'], ['1024x1024', '2048x2048', '4096x4096']);
 });
@@ -6798,12 +6799,12 @@ test('imagegen: image2image rejects unsupported edit model, mask+google, mask+mu
   assert.match(r.output, /does not support mask-based editing/);
 
   // Mask with multiple source images → invalid combination.
-  r = await cap.execute({ prompt: 'x', images: [dataUri, dataUri], mask: dataUri, model: 'openai/gpt-image-1' }, ctx);
+  r = await cap.execute({ prompt: 'x', images: [dataUri, dataUri], mask: dataUri, model: 'openai/gpt-image-2' }, ctx);
   assert.ok(r.isError);
   assert.match(r.output, /mask cannot be combined with multiple source images/);
 
   // Mask without any source image.
-  r = await cap.execute({ prompt: 'x', mask: dataUri, model: 'openai/gpt-image-1' }, ctx);
+  r = await cap.execute({ prompt: 'x', mask: dataUri, model: 'openai/gpt-image-2' }, ctx);
   assert.ok(r.isError);
   assert.match(r.output, /mask requires a source image/);
 
@@ -6812,15 +6813,46 @@ test('imagegen: image2image rejects unsupported edit model, mask+google, mask+mu
   assert.ok(r.isError);
   assert.match(r.output, /at most 3 source images/);
 
-  // Unsupported size for the model.
-  r = await cap.execute({ prompt: 'x', image_url: dataUri, model: 'openai/gpt-image-1', size: '1792x1024' }, ctx);
+  // Unsupported size for the model. (Not gpt-image-2: it is forced to
+  // 1024x1024 before size validation.)
+  r = await cap.execute({ prompt: 'x', image_url: dataUri, model: 'google/nano-banana-pro', size: '1792x1024' }, ctx);
   assert.ok(r.isError);
-  assert.match(r.output, /invalid size 1792x1024 for openai\/gpt-image-1/);
+  assert.match(r.output, /invalid size 1792x1024 for google\/nano-banana-pro/);
 
   // n out of range.
   r = await cap.execute({ prompt: 'x', n: 7 }, ctx);
   assert.ok(r.isError);
   assert.match(r.output, /n must be an integer between 1 and 4/);
+});
+
+test('imagegen: gpt-image-2 is the default and retired gpt-image-1 is refused before paying', async () => {
+  const { createImageGenCapability, DEFAULT_IMAGE_MODEL, retiredImageModelError } =
+    await import('../dist/tools/imagegen.js');
+  // Text-to-image defaulted to gpt-image-1 until it was retired; edits were
+  // already gpt-image-2. One default now serves both.
+  assert.equal(DEFAULT_IMAGE_MODEL, 'openai/gpt-image-2');
+
+  // Full id, bare id and any case are all recognised; live models are not.
+  for (const id of ['openai/gpt-image-1', 'gpt-image-1', 'OpenAI/GPT-Image-1']) {
+    assert.match(retiredImageModelError(id) ?? '', /GPT Image 1 was retired by its provider on 2026-10-23/);
+  }
+  assert.equal(retiredImageModelError('openai/gpt-image-2'), null);
+  assert.equal(retiredImageModelError('google/nano-banana'), null);
+
+  // The tool refuses it in both modes, naming the successor, never swapping.
+  const cap = createImageGenCapability();
+  const ctx = { workingDir: '/tmp', onAskUser: undefined };
+  const dataUri = 'data:image/png;base64,iVBORw0KGgo=';
+  for (const input of [
+    { prompt: 'x', model: 'openai/gpt-image-1' },
+    { prompt: 'x', model: 'gpt-image-1', image_url: dataUri },
+  ]) {
+    const r = await cap.execute(input, ctx);
+    assert.ok(r.isError);
+    assert.match(r.output, /retired/);
+    assert.match(r.output, /Use openai\/gpt-image-2 instead/);
+    assert.doesNotMatch(r.output, /does not support reference images/);
+  }
 });
 
 // #185: the media model never sees the conversation, so the agent has to put
@@ -6874,6 +6906,23 @@ test('desktop media mode tells the agent to resolve earlier context, not pass te
   assert.match(src, /never invent data/);
 });
 
+// The music picker and the MusicGen tool offer the same four models
+// (2026-12-03: Google Lyria 3.5, Lyria 3 Clip and ElevenLabs Music v2.5 joined
+// MiniMax, the default).
+test('desktop music picker and MusicGen both offer MiniMax, the two Lyria models and ElevenLabs', async () => {
+  const src = readFileSync(new URL('../apps/desktop/src/hooks/use-franklin-chat.ts', import.meta.url), 'utf8');
+  const picker = src.slice(src.indexOf('export const MUSIC_MODELS'), src.indexOf('];', src.indexOf('export const MUSIC_MODELS')));
+  const ids = [...picker.matchAll(/id: "([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids, ['minimax/music-2.5+', 'google/lyria-3.5', 'google/lyria-3-clip', 'elevenlabs/music-v2.5'], 'MiniMax stays first: it is the default');
+  const { createMusicGenCapability } = await import('../dist/tools/musicgen.js');
+  const spec = createMusicGenCapability().spec;
+  for (const id of ids) {
+    assert.ok(spec.description.includes(id), `MusicGen description must name ${id}`);
+    assert.ok(spec.input_schema.properties.model.description.includes(id), `model param must name ${id}`);
+  }
+  assert.doesNotMatch(spec.description, /0\.1575/, 'the retired $0.1575 price is gone');
+});
+
 // A slow track outruns the gateway's inline window: 202 + poll_url, settled on
 // the first completed poll. MusicGen used to read the 202 body as the result and
 // fail with "No track URL returned" (found live on Arc, 2026-10-03).
@@ -6907,6 +6956,89 @@ test('musicgen: polls a 202 job to completion and saves the track', async () => 
     assert.match(r.output, /Track saved to .*song\.mp3/);
     assert.equal(readFileSync(join(tmp, 'song.mp3'), 'utf8'), 'ID3fake-mp3');
     assert.ok(calls.some(c => c.startsWith('GET /api/v1/audio/generations/job-1')), calls.join('\n'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// duration_seconds: declared as the gateway's integer 5-240, sent whenever it is
+// given (the old truthy check would drop a 0, which is invalid anyway), and an
+// out-of-range value refused before any request.
+test('musicgen: duration_seconds is an integer 5-240, sent when given, refused outside it', async () => {
+  const { createMusicGenCapability } = await import('../dist/tools/musicgen.js');
+  const cap = createMusicGenCapability();
+  const prop = cap.spec.input_schema.properties.duration_seconds;
+  assert.equal(prop.type, 'integer');
+  assert.equal(prop.minimum, 5);
+  assert.equal(prop.maximum, 240);
+
+  const tmp = mkdtempSync(join(tmpdir(), 'musicgen-duration-'));
+  const originalFetch = globalThis.fetch;
+  const posted = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/v1/audio/generations') && init.method === 'POST') {
+      posted.push(JSON.parse(init.body));
+      return Response.json({ model: 'google/lyria-3.5', data: [{ url: 'https://cdn.test/song.mp3' }] });
+    }
+    if (u === 'https://cdn.test/song.mp3') return new Response(Buffer.from('ID3fake-mp3'), { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  const ctx = { workingDir: tmp, onAskUser: undefined, abortSignal: new AbortController().signal };
+  try {
+    for (const d of [5, 240]) {
+      const r = await cap.execute({ prompt: 'indie pop', model: 'google/lyria-3.5', duration_seconds: d, output_path: join(tmp, `s${d}.mp3`) }, ctx);
+      assert.ok(!r.isError, r.output);
+      assert.equal(posted.at(-1).duration_seconds, d);
+      assert.equal(posted.at(-1).model, 'google/lyria-3.5');
+    }
+    const r = await cap.execute({ prompt: 'jingle', model: 'google/lyria-3-clip', output_path: join(tmp, 'c.mp3') }, ctx);
+    assert.ok(!r.isError, r.output);
+    assert.equal('duration_seconds' in posted.at(-1), false, 'no duration when none is given');
+    assert.match(r.output, /30s/, 'the clip falls back to its fixed 30s');
+
+    const before = posted.length;
+    for (const bad of [0, 4, 241, 30.5]) {
+      const refused = await cap.execute({ prompt: 'x', duration_seconds: bad, output_path: join(tmp, 'bad.mp3') }, ctx);
+      assert.equal(refused.isError, true);
+      assert.match(refused.output, /duration_seconds must be a whole number from 5 to 240/);
+    }
+    assert.equal(posted.length, before, 'a refused duration sends nothing');
+  } finally {
+    globalThis.fetch = originalFetch;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+// ElevenLabs Music v2.5 is billed per second of the REQUESTED duration_seconds,
+// so MusicGen always sends the length it booked (the gateway default 30 when
+// none is given) and reports exactly that length.
+test('musicgen: elevenlabs/music-v2.5 sends the billed length, 30 s when omitted', async () => {
+  const { createMusicGenCapability } = await import('../dist/tools/musicgen.js');
+  const cap = createMusicGenCapability();
+  const tmp = mkdtempSync(join(tmpdir(), 'musicgen-el-'));
+  const originalFetch = globalThis.fetch;
+  const posted = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/v1/audio/generations') && init.method === 'POST') {
+      posted.push(JSON.parse(init.body));
+      return Response.json({ model: 'elevenlabs/music-v2.5', data: [{ url: 'https://cdn.test/el.mp3' }] });
+    }
+    if (u === 'https://cdn.test/el.mp3') return new Response(Buffer.from('ID3fake-mp3'), { status: 200 });
+    return new Response('not found', { status: 404 });
+  };
+  const ctx = { workingDir: tmp, onAskUser: undefined, abortSignal: new AbortController().signal };
+  try {
+    const dflt = await cap.execute({ prompt: 'lofi', model: 'elevenlabs/music-v2.5', instrumental: true, output_path: join(tmp, 'a.mp3') }, ctx);
+    assert.ok(!dflt.isError, dflt.output);
+    assert.equal(posted.at(-1).duration_seconds, 30, 'the omitted length is sent as the 30 s it was booked at');
+    assert.match(dflt.output, /30s/);
+    const sixty = await cap.execute({ prompt: 'lofi', model: 'elevenlabs/music-v2.5', duration_seconds: 60, output_path: join(tmp, 'b.mp3') }, ctx);
+    assert.ok(!sixty.isError, sixty.output);
+    assert.equal(posted.at(-1).duration_seconds, 60);
+    assert.match(sixty.output, /60s/);
   } finally {
     globalThis.fetch = originalFetch;
     rmSync(tmp, { recursive: true, force: true });
@@ -7470,7 +7602,7 @@ test('qwen3.7-max: gateway rates, 1M context, and 65K output are pinned', async 
   const { getContextWindow } = await import('../dist/agent/tokens.js');
   const { getMaxOutputTokens } = await import('../dist/agent/optimize.js');
 
-  assert.deepEqual(MODEL_PRICING['qwen/qwen3.7-max'], { input: 1.475, output: 4.425, platformFeePercent: 5 });
+  assert.deepEqual(MODEL_PRICING['qwen/qwen3.7-max'], { input: 1.475, output: 4.425 });
   assert.equal(getContextWindow('qwen/qwen3.7-max'), 1_000_000,
     'must not fall through to the generic 128k `qwen` fallback');
   assert.equal(getMaxOutputTokens('qwen/qwen3.7-max'), 65_536,
@@ -12365,7 +12497,7 @@ test('catalog sync 2026-08-29: GLM-5.3 Flash is priced, sized, vision-tagged and
   const { getContextWindow } = await import('../dist/agent/tokens.js');
   const { isVisionModel } = await import('../dist/router/vision.js');
   const { resolveModel, PICKER_CATEGORIES } = await import('../dist/ui/model-picker.js');
-  assert.deepEqual(MODEL_PRICING['zai/glm-5.3-flash'], { input: 0.15, output: 0.5, platformFeePercent: 5 });
+  assert.deepEqual(MODEL_PRICING['zai/glm-5.3-flash'], { input: 0.15, output: 0.5 });
   assert.equal(getContextWindow('zai/glm-5.3-flash'), 1_000_000);
   assert.equal(isVisionModel('zai/glm-5.3-flash'), true);
   assert.equal(isVisionModel('zai/glm-5.3'), false, 'only the Flash SKU is multimodal in the catalog');
@@ -13122,7 +13254,8 @@ test('catalog sync 2026-10-20: every live gateway id is priced and pinnable', as
   const live = {
     'openai/gpt-6.1-sol': [2, 10, 'gpt-6.1-sol'],
     'google/gemini-3.8-flash': [0.75, 3.75, 'gemini-3.8-flash'],
-    'google/gemini-4-argon': [2, 10, 'gemini-4-argon'],
+    // Google's $2/$10 intro rate ended 2026-11-30; $4/$20 from 2026-12-01.
+    'google/gemini-4-argon': [4, 20, 'gemini-4-argon'],
     'deepseek/deepseek-v4-flash-vision-exp': [0.3, 1.2, 'deepseek-vision'],
     'qwen/qwen3.8-max': [2, 6, 'qwen3.8-max'],
     'qwen/qwen3.8-flash': [0.15, 0.47, 'qwen3.8-flash'],
@@ -13146,6 +13279,23 @@ test('catalog sync 2026-10-20: every live gateway id is priced and pinnable', as
   assert.equal(isFreeModelId('nvidia/muse-glimmer-30b'), true);
   assert.equal(isFreeModelId('nvidia/nemotron-3-nano-30b'), true,
     'a delisted free id still prices old sessions at $0');
+});
+
+test('2026-12-01: Gemini 4 Argon and Carbon have a $4/$20 offline price, Google\'s rate after the intro ended', async () => {
+  // Both ran at Google's $2/$10 intro rate through 2026-11-30. Carbon was
+  // missing from the static table, so offline it estimated at the unknown-id
+  // $0. Read from source: MODEL_PRICING merges the bundled catalog snapshot
+  // over the static table, and that snapshot can lag the gateway.
+  const { readFileSync } = await import('node:fs');
+  const pricingSrc = readFileSync(new URL('../src/pricing.ts', import.meta.url), 'utf8');
+  const { hasHistoricalPrice } = await import('../dist/pricing.js');
+  for (const id of ['google/gemini-4-argon', 'google/gemini-4-carbon']) {
+    const esc = id.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+    const m = pricingSrc.match(new RegExp(`'${esc}':\\s*\\{\\s*input:\\s*([\\d.]+),\\s*output:\\s*([\\d.]+)`));
+    assert.ok(m, `${id} needs an offline fallback price`);
+    assert.deepEqual({ input: Number(m[1]), output: Number(m[2]) }, { input: 4, output: 20 }, id);
+    assert.equal(hasHistoricalPrice(id), true, id);
+  }
 });
 
 test('2026-10-20: bare flash / glm follow their flagships, price-neutral and on both chains', async () => {
@@ -13178,7 +13328,7 @@ test('2026-10-20: bare flash / glm follow their flagships, price-neutral and on 
 test('2026-10-20: deepseek-v4.1-flash is priced and pinnable; the dead nvidia DeepSeek SKUs are not free', async () => {
   const { resolveModel } = await import('../dist/ui/model-picker.js');
   const { MODEL_PRICING } = await import('../dist/pricing.js');
-  assert.deepEqual(MODEL_PRICING['deepseek/deepseek-v4.1-flash'], { input: 0.14, output: 0.28, platformFeePercent: 5 });
+  assert.deepEqual(MODEL_PRICING['deepseek/deepseek-v4.1-flash'], { input: 0.14, output: 0.28 });
   assert.equal(resolveModel('deepseek-v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   assert.equal(resolveModel('v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   // Both chains list it (sol.blockrun.ai since 2026-10-20), so the bare alias

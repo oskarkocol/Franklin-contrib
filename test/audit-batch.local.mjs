@@ -111,13 +111,13 @@ test('loadPortfolio recovers from .bak when the live file is corrupt', async () 
 // budget check / spend confirm / asset record can't undercount a big size.
 test('resolveImageUnitCost prefers the size-aware price over a size-blind catalog flat', async () => {
   const { resolveImageUnitCost } = await import('../dist/tools/imagegen.js');
-  // gpt-image-1 catalogued at the flat 1024 base ($0.02 → $0.022 w/ margin + $0.001 fee).
-  const catalog = { id: 'openai/gpt-image-1', billing_mode: 'per_image', pricing: { per_image: 0.02 } };
+  // gpt-image-2 catalogued at the flat 1024 base ($0.06 → $0.061 with the $0.001 fee; no media margin since 2026-11-30).
+  const catalog = { id: 'openai/gpt-image-2', billing_mode: 'per_image', pricing: { per_image: 0.06 } };
   // Default 1024 size: catalog (with margin + fee) wins.
-  assert.equal(resolveImageUnitCost(catalog, 'openai/gpt-image-1', '1024x1024'), 0.022);
-  // Large size really costs $0.04 base → $0.042 with the 5% gateway margin; the
-  // size-blind catalog $0.021 must NOT win, and the static operand must carry margin.
-  assert.equal(resolveImageUnitCost(catalog, 'openai/gpt-image-1', '1536x1024'), 0.042,
+  assert.equal(resolveImageUnitCost(catalog, 'openai/gpt-image-2', '1024x1024'), 0.061);
+  // Large size really costs $0.12 base (GATEWAY_MARGIN is 1 since 2026-11-30); the
+  // size-blind catalog $0.061 must NOT win, and the static operand carries the margin.
+  assert.equal(resolveImageUnitCost(catalog, 'openai/gpt-image-2', '1536x1024'), 0.12,
     'large-tier charge must not be undercounted to the 1024 catalog price (margin included)');
 });
 
@@ -125,35 +125,69 @@ test('resolveImageUnitCost keeps the catalog price for a model absent from the s
   const { resolveImageUnitCost } = await import('../dist/tools/imagegen.js');
   // A synthetic model NOT in the static PRICE_TABLE (static → $0).
   const catalog = { id: 'example/future-image-model', billing_mode: 'per_image', pricing: { per_image: 0.07 } };
-  assert.equal(resolveImageUnitCost(catalog, 'example/future-image-model', '1024x1024'), 0.0745,
+  assert.equal(resolveImageUnitCost(catalog, 'example/future-image-model', '1024x1024'), 0.071,
     'catalog price (closing the $0 bypass) survives when the static table omits the model');
 });
 
 test('resolveImageUnitCost falls back to the size-aware static estimate when the catalog is unavailable', async () => {
   const { resolveImageUnitCost } = await import('../dist/tools/imagegen.js');
   // catalogModel null simulates a cold-cache catalog fetch failure.
-  assert.equal(resolveImageUnitCost(null, 'openai/gpt-image-1', '1536x1024'), 0.042);
+  assert.equal(resolveImageUnitCost(null, 'openai/gpt-image-2', '1536x1024'), 0.12);
 });
 
 // ── video / music cost resolution: same unify-and-never-undercount contract ──
 test('resolveVideoUnitCost prefers the per-second catalog price over the flat $0.05/s fallback', async () => {
   const { resolveVideoUnitCost } = await import('../dist/tools/videogen.js');
-  // Seedance: real $0.15/s. An 8s clip really costs 8×0.15×1.05 + $0.001 fee = $1.261, NOT 8×0.05.
+  // Seedance: real $0.15/s. An 8s clip really costs 8×0.15 + $0.001 fee = $1.201, NOT 8×0.05.
   const seedance = { id: 'token360/seedance-2.0-fast', billing_mode: 'per_second', pricing: { per_second: 0.15 } };
-  assert.equal(resolveVideoUnitCost(seedance, 8), 1.261,
+  assert.equal(resolveVideoUnitCost(seedance, 8), 1.201,
     'catalog per-second price must win — flat $0.40 would ~3x-undercount the budget');
   // Cold catalog (null): degrade to the flat estimate, margin-included.
-  assert.equal(resolveVideoUnitCost(null, 8), +(8 * 0.05 * 1.05).toFixed(6));
+  assert.equal(resolveVideoUnitCost(null, 8), +(8 * 0.05).toFixed(6));
 });
 
 test('resolveMusicUnitCost prefers the per-track catalog price over the flat PRICE_USD fallback', async () => {
   const { resolveMusicUnitCost } = await import('../dist/tools/musicgen.js');
-  // A pricier non-default music model: real $0.30/track → $0.316 with margin + fee.
+  // A pricier non-default music model: real $0.30/track → $0.301 with the $0.001 fee.
   const pricey = { id: 'some/pricey-music', billing_mode: 'per_track', pricing: { per_track: 0.30 } };
-  assert.equal(resolveMusicUnitCost(pricey), 0.316,
+  assert.equal(resolveMusicUnitCost(pricey), 0.301,
     'catalog per-track price must win over the flat default-model PRICE_USD');
-  // Default model / cold catalog: the flat PRICE_USD (already margin-inclusive) holds.
-  assert.equal(resolveMusicUnitCost(null), 0.1575);
+  // Default model / cold catalog: the default's flat price ($0.199 + $0.001) holds.
+  assert.equal(resolveMusicUnitCost(null), 0.2);
+  // Lyria is booked at its OWN price, not MiniMax's: catalog $0.08 → $0.081.
+  const lyria = { id: 'google/lyria-3.5', billing_mode: 'per_track', pricing: { per_track: 0.08 } };
+  assert.equal(resolveMusicUnitCost(lyria, 'google/lyria-3.5'), 0.081);
+  assert.equal(resolveMusicUnitCost(null, 'google/lyria-3.5'), 0.081, 'cold catalog: the model\'s own fallback');
+  assert.equal(resolveMusicUnitCost(null, 'google/lyria-3-clip'), 0.041);
+  // An unknown model with a cold catalog is booked at the dearest known track:
+  // ElevenLabs at 240 s ($0.60 + $0.001), above MiniMax's flat $0.20.
+  assert.equal(resolveMusicUnitCost(null, 'some/new-music'), 0.601);
+  assert.equal(resolveMusicUnitCost(null, 'toString'), 0.601);
+  assert.equal(resolveMusicUnitCost(null, 'some/new-music', 5), 0.601, 'whatever length it names');
+  // ElevenLabs Music v2.5 is per SECOND of the requested length: $0.0025/s +
+  // Base's $0.001 (the live unpaid 402 for 60 s is 151000 micro).
+  assert.equal(resolveMusicUnitCost(null, 'elevenlabs/music-v2.5', 60), 0.151);
+  assert.equal(resolveMusicUnitCost(null, 'elevenlabs/music-v2.5', 240), 0.601);
+  assert.equal(resolveMusicUnitCost(null, 'elevenlabs/music-v2.5'), 0.076, 'no length = the gateway default 30 s');
+  // The live catalog row carries no default length; estimateCostUsd's generic
+  // 8 s must not undercount it, so the requested (or 30 s) length is passed.
+  const el = { id: 'elevenlabs/music-v2.5', billing_mode: 'per_second', pricing: { per_second: 0.0025, max_duration_seconds: 240 } };
+  assert.equal(resolveMusicUnitCost(el, 'elevenlabs/music-v2.5', 60), 0.151);
+  assert.equal(resolveMusicUnitCost(el, 'elevenlabs/music-v2.5'), 0.076);
+  assert.equal(resolveMusicUnitCost(el, 'elevenlabs/music-v2.5', 5), 0.0135);
+  // A per-second model this build does not know yet is priced from the catalog
+  // at the requested length (30 s by default), not estimateCostUsd's 8 s.
+  const newPerSecond = { id: 'some/per-second-music', billing_mode: 'per_second', pricing: { per_second: 0.01 } };
+  assert.equal(resolveMusicUnitCost(newPerSecond), 0.301);
+  assert.equal(resolveMusicUnitCost(newPerSecond, 'some/per-second-music', 100), 1.001);
+  // A catalog row that prices an unknown model at $0 (an unrecognised
+  // billing_mode) is not a price: the dearest-track fallback holds.
+  const unpriced = { id: 'some/odd-music', billing_mode: 'per_bar', pricing: { per_bar: 0.5 } };
+  assert.equal(resolveMusicUnitCost(unpriced), 0.601);
+  // The legacy minimax/music-2.5 is remapped to 2.5+ by the gateway and books
+  // 2.5+'s $0.20, not the unknown-id $0.601.
+  assert.equal(resolveMusicUnitCost(null, 'minimax/music-2.5'), 0.2);
+  assert.equal(resolveMusicUnitCost(null, 'minimax/music-2.5', 240), 0.2);
 });
 
 // ── prefetch stock cost is the REAL spend, not a hardcoded $0.001 on a cache hit ──
