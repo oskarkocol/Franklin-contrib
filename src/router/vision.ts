@@ -38,6 +38,7 @@ const VISION_MODELS = new Set<string>([
   'anthropic/claude-sonnet-4.6',
   'anthropic/claude-sonnet-4.5',
   'anthropic/claude-haiku-4.5',
+  'anthropic/claude-haiku-5.5', // vision-tagged in the live catalog (2026-12-06)
   // 2026-10 additions — vision-tagged in the live catalog. Listed after the
   // existing rows so pickVisionSibling's same-family pick is unchanged.
   'anthropic/claude-fable-5.1',
@@ -76,10 +77,14 @@ const VISION_MODELS = new Set<string>([
   // GPT-6.2 Sol (vision + tools, probed 2026-11-27) — gpt-5.5 / gpt-5.4's
   // successor in the generation refresh.
   'openai/gpt-6.2-sol',
+  // GPT-6.3 Astra (vision in the catalog and router-core, 2026-12-11). After
+  // the cheaper OpenAI rows, so pickVisionSibling's OpenAI pick is unchanged.
+  'openai/gpt-6.3-astra',
   'google/gemini-3.8-flash',
   'deepseek/deepseek-v4-flash-vision-exp',
   'qwen/qwen3.8-flash',
-  'xiaomi/mimo-v2.5',
+  // xiaomi/mimo-v2.5 left 2026-12-11: retired, and the gateway answers it with
+  // deepseek-v4.1-flash, which is text-only here.
   'mistral/mistral-large-4',
   // Google — vision baked into every Gemini SKU we surface (flash-lite excepted)
   'google/gemini-4-argon',
@@ -104,6 +109,7 @@ const VISION_MODELS = new Set<string>([
   // Moonshot — K3 is the flagship; the K2.x line is hidden from /v1/models
   // but still served (probed 2026-08-29) and is catalogued as multimodal.
   'moonshot/kimi-k3',
+  'moonshot/kimi-k3.1-pro', // the current flagship; vision in the catalog and router-core
   'moonshot/kimi-k2.7',
   'moonshot/kimi-k2.6',
   'moonshot/kimi-k2.5',

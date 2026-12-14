@@ -67,6 +67,12 @@ const LEGACY_SHORTCUTS: Record<string, string> = {
   'gpt-6.1-sol': 'openai/gpt-6.1-sol',
   // GPT-6.2 Sol (live 2026-11-27, $2/$10, vision + tools) — explicit pin.
   'gpt-6.2-sol': 'openai/gpt-6.2-sol',
+  // GPT-6.3 Astra (live 2026-12-11, $8/$40, vision + reasoning, 1.05M ctx):
+  // OpenAI's Astra flagship. `astra` follows the newest Astra; `gpt-6.2-astra`
+  // (shared catalog) and `gpt-6-astra` keep pinning the older builds. `gpt`
+  // stays on Sol for the price reason above.
+  astra: 'openai/gpt-6.3-astra',
+  'gpt-6.3-astra': 'openai/gpt-6.3-astra',
   'gpt-5.1': 'openai/gpt-5.1',
   'gpt-5.6-sol': 'openai/gpt-5.6-sol',
   'gpt-5.6-terra': 'openai/gpt-5.6-terra',
@@ -309,12 +315,14 @@ const LEGACY_SHORTCUTS: Record<string, string> = {
   tencent: 'tencent/hy4-preview',
   hy4: 'tencent/hy4-preview',
   'hy4-preview': 'tencent/hy4-preview',
-  mimo: 'xiaomi/mimo-v2.5-pro',
-  'mimo-v2.5-pro': 'xiaomi/mimo-v2.5-pro',
-  // MiMo V2.5 (non-Pro): cheaper and the vision-capable one ($0.14/$0.28).
-  'mimo-v2.5': 'xiaomi/mimo-v2.5',
-  'mimo-vision': 'xiaomi/mimo-v2.5',
-  xiaomi: 'xiaomi/mimo-v2.5-pro',
+  // No provider serves MiMo V2.5 or V2.5 Pro since 2026-12-11. The gateway
+  // redirects both to deepseek-v4.1-flash (blockrun CAT-025b), so these pins
+  // name the model that actually answers, like the o-series above.
+  mimo: 'deepseek/deepseek-v4.1-flash',
+  'mimo-v2.5-pro': 'deepseek/deepseek-v4.1-flash',
+  'mimo-v2.5': 'deepseek/deepseek-v4.1-flash',
+  'mimo-vision': 'deepseek/deepseek-v4.1-flash',
+  xiaomi: 'deepseek/deepseek-v4.1-flash',
   // `kimi` follows the Kimi flagship: K3.1 Pro since 2026-11-27 ($2/$10, was
   // K3 at $3/$15), matching router-core's Kimi slot and the shared catalog.
   // `k3` keeps naming K3.

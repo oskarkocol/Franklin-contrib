@@ -1,4 +1,5 @@
 // Real RPC and slash dispatch with an isolated child home. No wallet/model/tool execution.
+import './isolated-home.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
@@ -33,6 +34,16 @@ test('real slash dispatch accepts external commands without swallowing a built-i
   assert.match(result.rewritten, /User request:\nReykjavik tomorrow$/);
 });
 
+test('bare /delete selection returns usage instead of falling through as an agent prompt', async () => {
+  const events = [];
+  const result = await handleSlashCommand('/delete', {
+    history: [], config: {}, client: null, sessionId: 'qa',
+    onEvent: event => events.push(event),
+  });
+  assert.equal(result.handled, true);
+  assert.ok(events.some(event => event.kind === 'text_delta' && event.text.includes('Usage: /delete <exchange>')));
+});
+
 test('installed API skills traverse real authenticated server, persistence, disabled registry and removal', { timeout: 30000 }, async (t) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'franklin-skills-rpc-'));
   const workDir = path.join(temp, 'workspace'); fs.mkdirSync(workDir);
@@ -42,7 +53,17 @@ test('installed API skills traverse real authenticated server, persistence, disa
   });
   let stderr = ''; child.stderr.on('data', (data) => { stderr += data; });
   let socket;
-  t.after(() => { socket?.terminate(); child.kill(); fs.rmSync(temp, { recursive: true, force: true }); });
+  // Wait for the server to exit before deleting its home: it can still be
+  // writing under .blockrun while it shuts down (ENOTEMPTY on macOS CI).
+  t.after(async () => {
+    socket?.terminate();
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
   const port = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Server ready timeout: ' + stderr)), 15000);
     child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`Server exited ${code}: ${stderr}`)); });

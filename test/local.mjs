@@ -1,3 +1,4 @@
+import './isolated-home.mjs';
 process.env.FRANKLIN_CATALOG_OFFLINE = '1';
 /**
  * Deterministic local tests (no live model dependency).
@@ -742,6 +743,144 @@ test('proxy Auto honors tool_choice none as a hard no-tool constraint', async ()
     else process.env.HOME = originalHome;
     rmSync(fakeHome, { recursive: true, force: true });
   }
+});
+
+test('proxy server ends the client response when the stream deadline passes', async () => {
+  const originalHome = process.env.HOME;
+  const fakeHome = mkdtempSync(join(tmpdir(), 'rc-proxy-stream-deadline-home-'));
+  const proxyUrl = new URL('../dist/proxy/server.js', import.meta.url);
+  // Upstream that keeps sending events and never finishes the stream.
+  const backend = createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const drip = setInterval(() => res.write('event: ping\ndata: {}\n\n'), 10);
+    res.on('close', () => clearInterval(drip));
+  });
+
+  let proxy;
+  try {
+    process.env.HOME = fakeHome;
+    const backendPort = await listenOnRandomPort(backend);
+    const { createProxy } = await import(`${proxyUrl.href}?t=${Date.now()}`);
+    proxy = createProxy({
+      authToken: TEST_PROXY_TOKEN,
+      port: 0,
+      apiUrl: `http://127.0.0.1:${backendPort}`,
+      chain: 'base',
+      fallbackEnabled: false,
+      streamTimeoutMs: 100,
+    });
+    const proxyPort = await listenOnRandomPort(proxy);
+
+    const response = await fetch(`http://127.0.0.1:${proxyPort}/api/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_PROXY_TOKEN}` },
+      body: JSON.stringify({ model: 'test/model', messages: [], stream: true }),
+      signal: AbortSignal.timeout(3_000),
+    });
+
+    assert.equal(response.status, 200);
+    // Rejects with TimeoutError if the proxy leaves the response open.
+    await response.text();
+  } finally {
+    if (proxy) {
+      proxy.closeAllConnections();
+      await new Promise((resolve) => proxy.close(() => resolve()));
+    }
+    backend.closeAllConnections();
+    await new Promise((resolve) => backend.close(() => resolve()));
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+/** Run `check` against a proxy in front of a fake upstream that answers with `handler`. */
+async function withProxiedUpstream(handler, check) {
+  const originalHome = process.env.HOME;
+  const fakeHome = mkdtempSync(join(tmpdir(), 'rc-proxy-upstream-home-'));
+  const proxyUrl = new URL('../dist/proxy/server.js', import.meta.url);
+  const backend = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => handler(res));
+  });
+  let proxy;
+  try {
+    process.env.HOME = fakeHome;
+    const backendPort = await listenOnRandomPort(backend);
+    const { createProxy } = await import(`${proxyUrl.href}?t=${Date.now()}`);
+    proxy = createProxy({
+      authToken: TEST_PROXY_TOKEN,
+      port: 0,
+      apiUrl: `http://127.0.0.1:${backendPort}`,
+      chain: 'base',
+      fallbackEnabled: false,
+      streamTimeoutMs: 200,
+    });
+    const proxyPort = await listenOnRandomPort(proxy);
+    await check(() => fetch(`http://127.0.0.1:${proxyPort}/api/v1/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_PROXY_TOKEN}` },
+      body: JSON.stringify({ model: 'test/model', messages: [], max_tokens: 10 }),
+      signal: AbortSignal.timeout(3_000),
+    }));
+  } finally {
+    if (proxy) {
+      proxy.closeAllConnections();
+      await new Promise((resolve) => proxy.close(() => resolve()));
+    }
+    backend.closeAllConnections();
+    await new Promise((resolve) => backend.close(() => resolve()));
+    if (originalHome === undefined) delete process.env.HOME;
+    else process.env.HOME = originalHome;
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+}
+
+test('proxy ends the response at the deadline when the upstream goes silent', async () => {
+  await withProxiedUpstream((res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('event: ping\ndata: {}\n\n'); // then nothing, and never ends
+  }, async (post) => {
+    const response = await post();
+    assert.equal(await response.text(), 'event: ping\ndata: {}\n\n');
+  });
+});
+
+test('proxy applies the deadline to a non-streaming JSON body too', async () => {
+  await withProxiedUpstream((res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{"id":"x",');
+  }, async (post) => {
+    const response = await post();
+    assert.equal(await response.text(), '{"id":"x",');
+  });
+});
+
+test('proxy survives an upstream that drops a JSON response midway', async () => {
+  let calls = 0;
+  await withProxiedUpstream((res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (++calls > 1) { res.end('{"ok":true}'); return; }
+    res.write('{"id":"x",');
+    setTimeout(() => res.destroy(), 50);
+  }, async (post) => {
+    // A second writeHead here would be an unhandled rejection, which the CLI
+    // turns into process.exit(1).
+    await post().then((r) => r.text()).catch(() => {});
+    const next = await post();
+    assert.deepEqual(await next.json(), { ok: true });
+  });
+});
+
+test('proxy forwards a binary response byte for byte', async () => {
+  const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i));
+  await withProxiedUpstream((res) => {
+    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length });
+    res.end(bytes);
+  }, async (post) => {
+    const response = await post();
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+  });
 });
 
 test('proxy server falls back when the paid BlockRun request times out', async () => {
@@ -7829,6 +7968,11 @@ test('picker trim: shortcuts for hidden models still resolve (muscle-memory pres
   assert.equal(resolveModel('nano'), 'openai/gpt-5-nano');
   // gpt-5-mini retires 2026-12-11 (gateway serves gpt-5.6-luna under it).
   assert.equal(resolveModel('mini'), 'openai/gpt-5.6-luna');
+  // MiMo V2.5 and V2.5 Pro retire 2026-12-11; the gateway serves both as
+  // deepseek-v4.1-flash, so every MiMo pin names it.
+  for (const pin of ['mimo', 'mimo-v2.5', 'mimo-v2.5-pro', 'mimo-vision', 'xiaomi']) {
+    assert.equal(resolveModel(pin), 'deepseek/deepseek-v4.1-flash', pin);
+  }
   // grok follows the public flagship: grok-4.5 from 2026-07-14, grok-4.7
   // from 2026-11-27 (same $2/$6). Explicit pins still resolve.
   assert.equal(resolveModel('grok'), 'xai/grok-4.7');
@@ -12614,9 +12758,10 @@ test('2026-10 gateway models: explicit shortcuts, prices, context windows, visio
   assert.equal(resolveModel('fable'), 'anthropic/claude-fable-5');
   assert.equal(resolveModel('gpt'), 'openai/gpt-6.2-sol');
   assert.equal(resolveModel('grok'), 'xai/grok-4.7');
-  // GPT-5.6 Sol / Sol Pro were cut to $4/$20 on 2026-08-21.
-  assert.equal(MODEL_PRICING['openai/gpt-5.6-sol'].input, 4);
-  assert.equal(MODEL_PRICING['openai/gpt-5.6-sol-pro'].output, 20);
+  // GPT-5.6 Sol / Sol Pro were cut to $4/$20 on 2026-08-21 and list at
+  // $5/$30 on live GET /api/v1/models, 2026-12-12 (model-catalog 2026.12.12.1).
+  assert.equal(MODEL_PRICING['openai/gpt-5.6-sol'].input, 5);
+  assert.equal(MODEL_PRICING['openai/gpt-5.6-sol-pro'].output, 30);
 });
 
 // ── P0 money safety (2026-10) ──────────────────────────────────────────────
@@ -13260,7 +13405,6 @@ test('catalog sync 2026-10-20: every live gateway id is priced and pinnable', as
     'qwen/qwen3.8-max': [2, 6, 'qwen3.8-max'],
     'qwen/qwen3.8-flash': [0.15, 0.47, 'qwen3.8-flash'],
     'tencent/hy4-preview': [0.834, 2.501, 'hy4'],
-    'xiaomi/mimo-v2.5': [0.14, 0.28, 'mimo-v2.5'],
     'poolside/laguna-s-2.1': [0.09, 0.18, 'laguna-s'],
     'mistral/mistral-large-4': [1.36, 4.18, 'mistral'],
     'nvidia/muse-glimmer-30b': [0, 0, 'muse-glimmer'],
@@ -13317,18 +13461,80 @@ test('2026-10-20: bare flash / glm follow their flagships, price-neutral and on 
   // A vision-tagged new id must be recognised as vision, or an image turn on
   // `/model flash` would be swapped to a "vision sibling" the user never chose.
   for (const id of ['openai/gpt-6.1-sol', 'google/gemini-3.8-flash', 'google/gemini-4-argon', 'deepseek/deepseek-v4-flash-vision-exp',
-    'qwen/qwen3.8-flash', 'xiaomi/mimo-v2.5', 'mistral/mistral-large-4']) {
+    'qwen/qwen3.8-flash', 'mistral/mistral-large-4']) {
     assert.equal(isVisionModel(id), true, `${id} is vision-tagged in the live catalog`);
   }
-  for (const id of ['qwen/qwen3.8-max', 'tencent/hy4-preview', 'poolside/laguna-s-2.1']) {
+  // xiaomi/mimo-v2.5 retired 2026-12-11 and is answered by deepseek-v4.1-flash,
+  // so an image turn pinned to it must be steered to a vision sibling.
+  for (const id of ['qwen/qwen3.8-max', 'tencent/hy4-preview', 'poolside/laguna-s-2.1', 'xiaomi/mimo-v2.5']) {
     assert.equal(isVisionModel(id), false, `${id} is text-only`);
   }
+});
+
+test('every model in router-core\'s chains has an offline price and a known vision flag', async () => {
+  // A router-core repin can put a model into Auto's chains that Franklin has
+  // never seen. Without a static row, its offline estimate reads $0 and the
+  // vision guard treats it as text-only. Haiku 5.5 (cc1b561) and Kimi K3.1
+  // Pro both slipped through that way.
+  const { DEFAULT_ROUTING_CONFIG, DEFAULT_MODEL_CAPABILITIES } = await import('@blockrun/router-core');
+  const { hasHistoricalPrice } = await import('../dist/pricing.js');
+  const { isFreeModelId } = await import('../dist/free-models.js');
+  const { isVisionModel } = await import('../dist/router/vision.js');
+  for (const set of ['tiers', 'ecoTiers', 'premiumTiers', 'agenticTiers']) {
+    for (const [tier, cfg] of Object.entries(DEFAULT_ROUTING_CONFIG[set] ?? {})) {
+      for (const id of [cfg.primary, ...cfg.fallback]) {
+        if (isFreeModelId(id)) continue;
+        assert.equal(hasHistoricalPrice(id), true, `${set}.${tier}: ${id} has no offline price`);
+      }
+    }
+  }
+  for (const id of ['anthropic/claude-haiku-5.5', 'moonshot/kimi-k3.1-pro']) {
+    assert.equal(DEFAULT_MODEL_CAPABILITIES[id]?.supportsVision, true, id);
+    assert.equal(isVisionModel(id), true, `${id} takes images (catalog and router-core agree)`);
+  }
+});
+
+test('2026-12-11: GPT-6.3 Astra is priced, sized, vision-listed and pinnable; `astra` follows it', async () => {
+  // router-core ccd2d00 swaps GPT-6.2 Astra for 6.3 Astra in the verified tool
+  // fallbacks, and the core only offers a verified fallback the host prices
+  // (options.modelPricing.has). The bundled catalog snapshot predates 6.3
+  // Astra, so without a static row Auto could never reach it offline, and its
+  // estimate would read $0. Read the price from source: MODEL_PRICING merges
+  // the catalog snapshot over the static table.
+  const { readFileSync } = await import('node:fs');
+  const pricingSrc = readFileSync(new URL('../src/pricing.ts', import.meta.url), 'utf8');
+  const id = 'openai/gpt-6.3-astra';
+  const m = pricingSrc.match(/'openai\/gpt-6\.3-astra':\s*\{\s*input:\s*([\d.]+),\s*output:\s*([\d.]+)/);
+  assert.ok(m, `${id} needs an offline fallback price`);
+  assert.deepEqual({ input: Number(m[1]), output: Number(m[2]) }, { input: 8, output: 40 });
+  const { MODEL_PRICING, hasHistoricalPrice } = await import('../dist/pricing.js');
+  assert.equal(hasHistoricalPrice(id), true);
+  assert.ok(MODEL_PRICING[id], `${id} must be priced`);
+  const { getContextWindow } = await import('../dist/agent/tokens.js');
+  const { getMaxOutputTokens } = await import('../dist/agent/optimize.js');
+  // The GPT-6 family keeps the 128K baseline (1.05M advertised).
+  assert.equal(getContextWindow(id), 128_000);
+  assert.equal(getMaxOutputTokens(id), 128_000);
+  const { isVisionModel, pickVisionSibling } = await import('../dist/router/vision.js');
+  assert.equal(isVisionModel(id), true);
+  assert.notEqual(pickVisionSibling('openai/gpt-5-nano'), id, 'the $8/$40 row must not become the OpenAI vision sibling');
+  const { DEFAULT_MODEL_CAPABILITIES } = await import('@blockrun/router-core');
+  assert.equal(DEFAULT_MODEL_CAPABILITIES[id]?.supportsVision, true, 'router-core agrees it takes images');
+  assert.equal(DEFAULT_MODEL_CAPABILITIES[id]?.supportsTools, true, 'router-core verified its tool calls');
+  const { resolveModel } = await import('../dist/ui/model-picker.js');
+  assert.equal(resolveModel('gpt-6.3-astra'), id);
+  assert.equal(resolveModel('astra'), id, 'the bare alias follows the newest Astra');
+  assert.equal(resolveModel('gpt-6.2-astra'), 'openai/gpt-6.2-astra', 'the explicit 6.2 pin is kept');
+  assert.equal(resolveModel('gpt-6-astra'), 'openai/gpt-6-astra');
+  assert.equal(resolveModel('gpt'), 'openai/gpt-6.2-sol', '`gpt` stays on Sol, a quarter of the price');
 });
 
 test('2026-10-20: deepseek-v4.1-flash is priced and pinnable; the dead nvidia DeepSeek SKUs are not free', async () => {
   const { resolveModel } = await import('../dist/ui/model-picker.js');
   const { MODEL_PRICING } = await import('../dist/pricing.js');
-  assert.deepEqual(MODEL_PRICING['deepseek/deepseek-v4.1-flash'], { input: 0.14, output: 0.28 });
+  // $0.14/$0.28 at launch; $0.093/$0.186 on live GET /api/v1/models, 2026-12-12
+  // (model-catalog 2026.12.12.1).
+  assert.deepEqual(MODEL_PRICING['deepseek/deepseek-v4.1-flash'], { input: 0.093, output: 0.186 });
   assert.equal(resolveModel('deepseek-v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   assert.equal(resolveModel('v4.1-flash'), 'deepseek/deepseek-v4.1-flash');
   // Both chains list it (sol.blockrun.ai since 2026-10-20), so the bare alias
@@ -13411,4 +13617,251 @@ test('MCP client follows nextCursor across tools/list and resources/list pages',
   } finally {
     await disconnectMcpServers();
   }
+});
+
+test('proxy non-streaming JSON response records usage in stats and audit', async () => {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'rc-proxy-json-stats-'));
+  const proxyHref = new URL('../dist/proxy/server.js', import.meta.url).href;
+  const trackerHref = new URL('../dist/stats/tracker.js', import.meta.url).href;
+  const script = `
+    import { createServer } from 'node:http';
+    import { readFileSync, existsSync } from 'node:fs';
+    import { join } from 'node:path';
+    const { createProxy } = await import(${JSON.stringify(proxyHref)});
+    const tracker = await import(${JSON.stringify(trackerHref)});
+    const backend = createServer(async (req, res) => {
+      for await (const _ of req) { /* drain */ }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        id: 'msg_test',
+        type: 'message',
+        role: 'assistant',
+        model: 'zai/glm-5.1',
+        content: [{ type: 'text', text: 'hello' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 120, output_tokens: 45 },
+      }));
+    });
+    await new Promise((r) => backend.listen(0, '127.0.0.1', r));
+    const backendPort = backend.address().port;
+    const proxy = createProxy({
+      authToken: 'test-proxy-token',
+      port: 0,
+      apiUrl: \`http://127.0.0.1:\${backendPort}\`,
+      chain: 'base',
+      modelOverride: 'zai/glm-5.1',
+      fallbackEnabled: false,
+    });
+    await new Promise((r) => proxy.listen(0, '127.0.0.1', r));
+    const proxyPort = proxy.address().port;
+    try {
+      const res = await fetch(\`http://127.0.0.1:\${proxyPort}/api/v1/messages\`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer test-proxy-token',
+        },
+        body: JSON.stringify({
+          model: 'zai/glm-5.1',
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 64,
+        }),
+      });
+      const body = await res.json();
+      tracker.flushStats();
+      const summary = tracker.getStatsSummary();
+      const auditPath = join(process.env.HOME, '.blockrun', 'franklin-audit.jsonl');
+      const auditLines = existsSync(auditPath)
+        ? readFileSync(auditPath, 'utf8').trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l))
+        : [];
+      process.stdout.write(JSON.stringify({ status: res.status, body, summary, auditLines }));
+    } finally {
+      proxy.closeAllConnections?.();
+      await new Promise((r) => proxy.close(() => r()));
+      backend.closeAllConnections?.();
+      await new Promise((r) => backend.close(() => r()));
+    }
+  `;
+  try {
+    const stdout = await new Promise((resolve, reject) => {
+      const proc = spawn('node', ['--input-type=module', '-e', script], {
+        cwd: process.cwd(),
+        env: { ...process.env, HOME: fakeHome, FRANKLIN_NO_AUDIT: '' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      proc.stdout.on('data', (d) => { out += d.toString(); });
+      proc.stderr.on('data', (d) => { err += d.toString(); });
+      proc.on('close', (code) =>
+        code === 0 ? resolve(out) : reject(new Error(`subprocess failed (${code}): ${err}`)));
+      proc.on('error', reject);
+    });
+    const { status, body, summary, auditLines } = JSON.parse(stdout);
+    assert.equal(status, 200);
+    assert.equal(body.id, 'msg_test');
+    assert.equal(summary.stats.totalRequests, 1, 'non-streaming JSON response must be counted in stats');
+    assert.equal(summary.stats.totalInputTokens, 120);
+    assert.equal(summary.stats.totalOutputTokens, 45);
+    assert.equal(auditLines.length, 1, 'non-streaming JSON response must be appended to audit log');
+    assert.equal(auditLines[0].model, 'zai/glm-5.1');
+    assert.equal(auditLines[0].inputTokens, 120);
+    assert.equal(auditLines[0].outputTokens, 45);
+    assert.equal(auditLines[0].source, 'proxy');
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('system prompt and WebSearch give the model the local date, not the UTC one', async () => {
+  const { execFileSync } = await import('node:child_process');
+  // assembleInstructions() decays and rewrites ~/.blockrun/learnings.jsonl, so
+  // the child gets a throwaway home rather than the developer's real one.
+  const fakeHome = mkdtempSync(join(tmpdir(), 'franklin-local-date-home-'));
+  // 2026-02-01T02:00Z is still Jan 31 at UTC-5. A child process lets us pin
+  // TZ and the clock before the modules (and tool descriptions) load.
+  const script = `
+    const RealDate = Date;
+    const now = RealDate.parse('2026-02-01T02:00:00Z');
+    globalThis.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [now])); }
+      static now() { return now; }
+    };
+    const { assembleInstructions } = await import('./dist/agent/context.js');
+    const { webSearchCapability } = await import('./dist/tools/websearch.js');
+    console.log(JSON.stringify({
+      env: assembleInstructions(process.cwd()).join('\\n').match(/^- Date: (.*)$/m)[1],
+      search: webSearchCapability.spec.description.match(/current date is (.*)\\. Use/)[1],
+    }));
+  `;
+  try {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf-8',
+      env: { ...process.env, TZ: 'America/New_York', HOME: fakeHome, USERPROFILE: fakeHome },
+    });
+    assert.deepEqual(JSON.parse(out.trim().split('\n').pop()), {
+      env: '2026-01-31 (America/New_York; UTC date 2026-02-01)',
+      search: '2026-01 (January 2026)',
+    });
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+// Shared by the prompt-date tests below: run `body` in a child process whose
+// clock starts at `start` and moves when the script assigns globalThis.__now,
+// with TZ pinned and a throwaway home so nothing touches ~/.blockrun.
+function runWithClock(body, { start, tz = 'America/New_York' }) {
+  const fakeHome = mkdtempSync(join(tmpdir(), 'franklin-clock-home-'));
+  const script = `
+    const RealDate = Date;
+    globalThis.__now = RealDate.parse(${JSON.stringify(start)});
+    globalThis.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [globalThis.__now])); }
+      static now() { return globalThis.__now; }
+    };
+    const DAY = 86_400_000;
+    ${body}
+  `;
+  try {
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf-8',
+      env: { ...process.env, TZ: tz, HOME: fakeHome, USERPROFILE: fakeHome, FRANKLIN_NO_PERSIST: '1' },
+    });
+    return JSON.parse(out.trim().split('\n').pop());
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+}
+
+test('a long-running process gives new sessions and WebSearch the current date', () => {
+  const result = runWithClock(`
+    const { assembleInstructions } = await import('./dist/agent/context.js');
+    const { webSearchCapability } = await import('./dist/tools/websearch.js');
+    const date = () => assembleInstructions(process.cwd(), 'm').join('\\n').match(/^- Date: (.*)$/m)[1];
+    const month = () => webSearchCapability.spec.description.match(/current date is (.*)\\. Use/)[1];
+    const first = { date: date(), month: month() };
+    globalThis.__now += 3 * DAY;
+    console.log(JSON.stringify({ first, later: { date: date(), month: month() } }));
+  `, { start: '2026-01-30T15:00:00Z' });
+  assert.deepEqual(result, {
+    first: { date: '2026-01-30 (America/New_York; UTC date 2026-01-30)', month: '2026-01 (January 2026)' },
+    later: { date: '2026-02-02 (America/New_York; UTC date 2026-02-02)', month: '2026-02 (February 2026)' },
+  });
+});
+
+test('withCurrentDate refreshes only the Environment date line', async () => {
+  const { withCurrentDate } = await import('../dist/agent/context.js');
+  const parts = [
+    'core rules',
+    '# Environment\n- Platform: darwin\n- Date: 2020-01-01 (UTC; UTC date 2020-01-01)\n- Shell: zsh',
+    '# Memory\n- Date: 2020-01-01 is a note the user wrote and must stay as written',
+  ];
+  const now = new Date('2026-06-15T12:00:00Z');
+  const out = withCurrentDate(parts, now);
+  assert.notEqual(out, parts, 'returns a new array; config.systemInstructions is never mutated');
+  assert.equal(parts[1].includes('2020-01-01'), true);
+  assert.equal(out[0], parts[0]);
+  assert.equal(out[2], parts[2]);
+  assert.match(out[1], /^- Date: \d{4}-\d{2}-\d{2} \(.+; UTC date 2026-06-15\)$/m);
+  assert.match(out[1], /- Platform: darwin\n- Date: .*\n- Shell: zsh$/);
+  assert.deepEqual(withCurrentDate(['no environment here'], now), ['no environment here']);
+});
+
+test('a session that runs past midnight tells the model the new date on its next turn', { timeout: 20_000 }, () => {
+  const result = runWithClock(`
+    const { createServer } = await import('node:http');
+    const { interactiveSession } = await import('./dist/agent/loop.js');
+    const { assembleInstructions } = await import('./dist/agent/context.js');
+    const systems = [];
+    const server = createServer(async (req, res) => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      const sys = JSON.parse(raw).system;
+      systems.push(Array.isArray(sys) ? sys.map(b => b.text).join('\\n') : String(sys));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (event, data) => res.write('event: ' + event + '\\ndata: ' + JSON.stringify(data) + '\\n\\n');
+      send('message_start', { message: { usage: { input_tokens: 5, output_tokens: 0 } } });
+      send('content_block_start', { content_block: { type: 'text', text: '' } });
+      send('content_block_delta', { delta: { type: 'text_delta', text: 'ok' } });
+      send('content_block_stop', {});
+      send('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } });
+      send('message_stop', {});
+      res.end('data: [DONE]\\n\\n');
+    });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    let turn = 0;
+    await interactiveSession({
+      model: 'zai/glm-5.1',
+      apiUrl: 'http://127.0.0.1:' + server.address().port,
+      chain: 'base',
+      systemInstructions: assembleInstructions(process.cwd(), 'zai/glm-5.1'),
+      capabilities: [],
+      workingDir: process.cwd(),
+      permissionMode: 'trust',
+    }, async () => {
+      turn++;
+      if (turn === 2) globalThis.__now += DAY;
+      return turn <= 2 ? 'hello' : null;
+    }, () => {});
+    server.close();
+    console.log(JSON.stringify(systems.map(s => s.match(/^- Date: (\\S+)/m)?.[1])));
+  `, { start: '2026-03-10T20:00:00Z' });
+  assert.deepEqual(result, ['2026-03-10', '2026-03-11']);
+});
+
+test('memory notes and session logs are stamped with the local date', () => {
+  const result = runWithClock(`
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { appendUnderHeading, sessionLogPath } = await import('./dist/memory/store.js');
+    const file = path.join(os.homedir(), 'notes.md');
+    appendUnderHeading(file, 'Facts', 'BTC note');
+    console.log(JSON.stringify({
+      note: fs.readFileSync(file, 'utf-8').trim().split('\\n').pop(),
+      log: path.basename(sessionLogPath(os.homedir(), 'abcdef1234567890')),
+    }));
+  `, { start: '2026-02-01T02:00:00Z' });
+  assert.deepEqual(result, { note: '- (2026-01-31) BTC note', log: '2026-01-31-abcdef12.md' });
 });

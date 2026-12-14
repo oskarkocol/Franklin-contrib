@@ -1,5 +1,130 @@
 # Changelog
 
+## Franklin Agent 3.49.46 — model catalog 2026.12.12.1; DeepSeek and GPT-5.6 Sol prices
+
+Bump @blockrun/model-catalog to e33b15a, catalog `2026.12.12.1` (root and
+Desktop pins; was 8405f82).
+
+- **The bundled catalog catches up with the gateways.** GPT-6.3 Astra and
+  Claude Haiku 5.5 lead the recommended group; Kimi K3.1 Pro Fast, Step 5
+  Preview and Inkling 2 Small are new rows; MiMo V2.5 and V2.5 Pro are
+  recorded as retired to DeepSeek V4.1 Flash, and Muse Glimmer 30B to
+  Nemotron 3 Super 120B. `gpt` still stays on GPT-6.2 Sol.
+- **DeepSeek V4.1 Flash, `deepseek-chat` and `deepseek-reasoner` are priced
+  at $0.093/$0.186** (was $0.14/$0.28), the gateways' promotional price since
+  2026-12-07. The retired MiMo ids, which the gateways serve as V4.1 Flash,
+  follow it.
+- **GPT-5.6 Sol and Sol Pro are priced at $5/$30** (was $4/$20): the gateways
+  went back to OpenAI's list on 2026-12-08, so offline estimates for them no
+  longer read low.
+
+## Franklin Agent 3.49.45 — GPT-6.3 Astra; router-core ccd2d00
+
+OpenAI's GPT-6.3 Astra is live on every BlockRun gateway. Bump
+@blockrun/router-core to ccd2d00 (root and Desktop pins).
+
+- **GPT-6.3 Astra** (`openai/gpt-6.3-astra`) is in the model picker and
+  priced offline at $8/$40, the same as GPT-6.2 Astra; cached input, cache
+  writes and the whole-request $16/$60 rate above 272K input come from the
+  live catalog. It reads images. `/model gpt-6.3-astra` pins it, and the bare
+  `astra` follows the newest Astra. `gpt-6.2-astra` and `gpt-6-astra` still
+  pin the older builds, and `gpt` stays on GPT-6.2 Sol (#295).
+- **Auto: GPT-6.3 Astra takes GPT-6.2 Astra's place in the verified
+  tool-call fallbacks** (router-core ccd2d00). No Auto primary changes (#295).
+- **A pinned `gpt-6.2-astra` is priced offline** at $8/$40. It was priced
+  only through the live catalog, so without it the estimate read $0 (#295).
+
+## Franklin Agent 3.49.44 — MiMo V2.5 retired; router-core cc1b561 (Haiku 5.5 fallbacks)
+
+No provider serves Xiaomi MiMo V2.5 or V2.5 Pro since 2026-12-11, and the
+BlockRun gateways answer both with DeepSeek V4.1 Flash. Bump
+@blockrun/router-core to cc1b561 (root and Desktop pins).
+
+- **MiMo shortcuts name the model that answers.** `mimo`, `mimo-v2.5`,
+  `mimo-v2.5-pro`, `mimo-vision` and `xiaomi` resolve to
+  `deepseek/deepseek-v4.1-flash`, so `/model mimo` no longer shows and prices
+  MiMo while DeepSeek replies (#292).
+- **Both MiMo ids are priced at the served model's $0.14/$0.28** in the
+  offline price table. MiMo V2.5 Pro was $0.435/$0.87; V2.5 already cost the
+  same (#292).
+- **An image turn pinned to `xiaomi/mimo-v2.5` goes to a vision model.** It
+  left the vision list, because DeepSeek V4.1 Flash, which answers it, is
+  text-only here (#292).
+- **Auto: Claude Haiku 5.5 replaces Haiku 4.5** in the agentic (tool-using)
+  SIMPLE and MEDIUM fallback chains: $0.10/$0.50 with a 1M context, against
+  $1/$5 at 200K, and tool calls verified live. MiMo V2.5 leaves the verified
+  tool fallbacks; its successor was already listed (#292).
+- Sonnet 5.5 gets its own measured routing scores from a paired calibration
+  against Sonnet 5. No Auto primary changes (#292).
+- **Haiku 5.5 and Kimi K3.1 Pro are priced offline and read images.** Both
+  sit in Auto's chains (and `kimi` resolves to K3.1 Pro), but neither had a
+  row in the offline price table, so without the live catalog their cost
+  estimate read $0, and the vision guard treated them as text-only. Haiku 5.5
+  is $0.10/$0.50 and Kimi K3.1 Pro $2/$10. A new test fails whenever a
+  router-core repin puts a model into the chains that Franklin cannot price.
+
+## Franklin Agent 3.49.43 — /help lists everything, market times in UTC
+
+- **/help lists every command and your installed skills.** The terminal and
+  the other hosts build it from the same catalogue as the slash menu, grouped
+  as Wallet & models, Autonomy & market, Memory, Skills, Session, Routing &
+  reasoning, System, Coding and Git, with usage such as
+  `/loop <interval> <prompt> | list | cancel <id>` (#291).
+- **Market end and close times are labelled UTC.** PredictionMarket listings
+  read `ends 2027-01-01 04:59 UTC` instead of a bare date, so the agent can
+  compare them with the date it is given. A time with no zone is shown as
+  given, never labelled UTC (#291).
+- **`npm test` no longer touches your real `~/.blockrun`.** Every test file
+  runs in a temporary home, so a test run cannot rewrite your stats,
+  learnings or permissions (#291).
+
+## Franklin Agent 3.49.42 — slash-command suggestions, and the date stays current
+
+- **Slash commands are suggested as you type.** Type `/` to see commands and
+  installed skills with a short description; ↑↓ selects, Tab completes, Enter
+  runs. Money, autonomy and memory commands come first. Enter only runs a
+  command you can see: never while the agent is busy, never from a typo
+  match, and a skill runs by its own name. Commands that need an argument,
+  like `/explain`, are filled in for you to finish (#261, @0xCheetah1, #290).
+  Thank you!
+- **The date stays current in long-running sessions.** Desktop, `franklin
+  serve`, Telegram and Slack hosts, and any session open past midnight, kept
+  telling the agent the day they started. Each turn now carries today's
+  date, and WebSearch's description keeps up with the month. Memory notes and
+  session logs use the same local date the agent sees (#289).
+- **Typing after Tab completion or a recalled prompt appends at the end.**
+  The cursor used to stay where it was, so text landed in the middle (#290).
+- `/explain`, `/search`, `/find`, `/refactor`, `/scaffold` and `/doc` with no
+  argument now print their usage instead of "Unknown command".
+
+## Franklin Agent 3.49.41 — the agent knows your local date
+
+- **Franklin uses your local date, not UTC's.** In the evening west of UTC the
+  agent was told it was already tomorrow, and in the early morning east of UTC
+  that it was still yesterday. WebSearch could also pair the wrong month
+  number with the month name around a month boundary (#287, @pcbeingused33).
+  Thank you!
+- **The date names its time zone and the UTC day.** Prediction-market close
+  dates are bare UTC dates, so the agent sees both and can tell a market that
+  closes tonight from one that closes tomorrow (#288).
+
+## Franklin Agent 3.49.40 — proxy usage stats, reliable stream timeouts, readable transparent uploads
+
+Three fixes that started with @pcbeingused33. Thank you!
+
+- **The proxy records non-streaming calls.** Usage from plain JSON responses
+  never reached `franklin stats` or the audit log; only streamed ones did
+  (#281, #284).
+- **Proxy stream timeouts end the response.** Past the deadline (5 minutes by
+  default, `FRANKLIN_PROXY_STREAM_TIMEOUT_MS`) the proxy stopped reading but
+  left the client waiting on an open connection (#280). The deadline now also
+  fires when the upstream goes completely silent, and covers non-streaming
+  responses (#284).
+- **Desktop: transparent images stay readable.** A large transparent PNG was
+  flattened onto black before upload, hiding dark lines and text. It is now
+  flattened onto white (#282). This one reaches users with the next Desktop
+  build.
+
 ## Franklin Agent 3.49.39 — GPT Image 2 is the ImageGen default; GPT Image 1 retired
 
 GPT Image 1's provider shut it down on 2026-10-23, and the BlockRun gateways

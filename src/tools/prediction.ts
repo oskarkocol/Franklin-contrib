@@ -227,6 +227,55 @@ async function extractPaymentReq(response: Response): Promise<string | null> {
 
 // ─── Formatting helpers ────────────────────────────────────────────────────
 
+/**
+ * A market's end or close time for the model, labelled with its zone. The
+ * system prompt gives both the local and the UTC date; a bare
+ * `ends 2027-01-01` read on a New York evening looked like "tomorrow" for a
+ * market closing within hours. Zoned timestamps and unix times are shown in
+ * UTC with the time; a date or time with no zone is shown without one, and
+ * anything else is shown whole, so a zone is never cut off or invented.
+ */
+export function marketTimeLabel(value: unknown): string {
+  const asUtc = (ms: number): string | null => {
+    const d = new Date(ms);
+    const year = d.getUTCFullYear();
+    // Anything outside this range is a unit or data error, not a market time.
+    if (!Number.isFinite(d.getTime()) || year < 2000 || year > 2200) return null;
+    const iso = d.toISOString();
+    return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+  };
+  const fromNumber = (n: number): string | null => {
+    // Unix seconds (Predexon), milliseconds, microseconds or nanoseconds.
+    const ms = n >= 1e17 ? n / 1e6 : n >= 1e14 ? n / 1e3 : n >= 1e11 ? n : n * 1000;
+    return asUtc(ms);
+  };
+  if (typeof value === 'number') return (Number.isFinite(value) && fromNumber(value)) || String(value);
+  const text = String(value ?? '').trim();
+  if (/^\d{9,19}$/.test(text)) return fromNumber(Number(text)) ?? text;
+  // Date.parse rolls an impossible day forward (Feb 30 -> Mar 2), which would
+  // show bad upstream data as a plausible close time; reject it instead.
+  const realCalendar = (day: string, time = '00:00'): boolean => {
+    const [y, mo, d] = day.split('-').map(Number);
+    const [h, mi] = time.split(':').map(Number);
+    const t = new Date(Date.UTC(y, mo - 1, d, h, mi));
+    return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d
+      && t.getUTCHours() === h && t.getUTCMinutes() === mi;
+  };
+  const zoned = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|UTC|GMT|[+-]\d{2}(?::?\d{2})?)$/i);
+  if (zoned && realCalendar(zoned[1], zoned[2])) {
+    const [, day, time, zone] = zoned;
+    const offset = /^(z|utc|gmt)$/i.test(zone) ? 'Z'
+      : /^[+-]\d{2}$/.test(zone) ? `${zone}:00`
+      : zone.length === 5 ? `${zone.slice(0, 3)}:${zone.slice(3)}` : zone;
+    const label = asUtc(Date.parse(`${day}T${time}${offset}`));
+    if (label) return label;
+  }
+  const local = text.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?)?$/);
+  if (local && realCalendar(local[1], local[2])) return local[2] ? `${local[1]} ${local[2]}` : local[1];
+  // Unrecognised: show it whole rather than cut a zone off it.
+  return text.slice(0, 40);
+}
+
 function asNumber(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string' && value.trim() !== '') {
@@ -958,7 +1007,7 @@ async function execute(input: Record<string, unknown>, ctx: ExecutionScope): Pro
           lines.push(
             `${i + 1}. **${m.title || m.question || m.market_slug || 'untitled'}**${cid}\n` +
             `   prices: ${yesPx} · vol: ${formatUsd(vol)} · liq: ${formatUsd(liq)}` +
-            (end ? ` · ends ${String(end).slice(0, 10)}` : '')
+            (end ? ` · ends ${marketTimeLabel(end)}` : '')
           );
         });
         lines.push('', receiptLine(0.001));
@@ -996,7 +1045,7 @@ async function execute(input: Record<string, unknown>, ctx: ExecutionScope): Pro
           lines.push(
             `${i + 1}. **${m.title || m.ticker || 'untitled'}**${ticker}\n` +
             `   yes ${yes} · vol: ${m.volume?.toLocaleString() ?? 'n/a'} · OI: ${m.open_interest?.toLocaleString() ?? 'n/a'}` +
-            (m.close_time ? ` · closes ${String(m.close_time).slice(0, 10)}` : '')
+            (m.close_time ? ` · closes ${marketTimeLabel(m.close_time)}` : '')
           );
         });
         lines.push('', receiptLine(0.001));

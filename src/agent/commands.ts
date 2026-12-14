@@ -27,6 +27,7 @@ import type { Registry } from '../skills/registry.js';
 import { matchSkill } from '../skills/invoke.js';
 import type { ParsedSkill } from '../skills/types.js';
 import { sanitizeSubprocessEnv } from '../tools/subprocess-env.js';
+import { withCurrentDate } from './context.js';
 
 type EventEmitter = (event: StreamEvent) => void;
 
@@ -242,32 +243,14 @@ const DIRECT_COMMANDS: Record<string, (ctx: CommandContext) => Promise<void> | v
   },
   '/help': (ctx) => {
     const ultrathinkOn = (ctx.config as { ultrathink?: boolean }).ultrathink;
-    let skillsBlock = '';
-    if (ctx.skillRegistry) {
-      const visible = ctx.skillRegistry
-        .list()
-        .filter((l) => !l.skill.disableModelInvocation && !l.skill.hidden);
-      if (visible.length > 0) {
-        skillsBlock =
-          `\n  **Skills:**\n` +
-          visible
-            .map((l) => `    /${l.skill.name.padEnd(22)} ${l.skill.description}`)
-            .join('\n') +
-          `\n`;
-      }
-    }
+    const skills = ctx.skillRegistry
+      ? ctx.skillRegistry.list().map(l => ({ name: l.skill.name, description: l.skill.description, hidden: l.skill.hidden }))
+      : [];
+    const lines = slashCommandSections(skills).map(section => section.title === 'Skills'
+      ? `  **Skills:**\n${section.entries.map(e => `    ${e.command.padEnd(23)} ${e.description}`).join('\n')}`
+      : `  **${section.title}:** ${section.entries.map(e => (e.usage ? `${e.command} ${e.usage}` : e.command)).join(' · ')}`);
     ctx.onEvent({ kind: 'text_delta', text:
-      `**Franklin Commands**\n\n` +
-      `  **Autonomy:** /goal <objective> (verified autonomous goals) · /loop <interval> <prompt> (durable scheduler) · /goal status|pause|resume|clear\n` +
-      `  **Memory:** /remember <note> /flush /dream /brain /learnings\n` +
-      `  **Market:** /market [keyword] · /market info <slug> · /market run <slug> <input>\n` +
-      `  **Session:** /plan /ultraplan /execute /compact /retry /sessions /resume /session-search /context /tasks /history /transcript\n` +
-      `  **Power:** /ultrathink [query] /ultraplan /noplan /moa [query] /dump\n` +
-      `  **Info:** /model /auto /wallet /cost /tokens /mcp /doctor /version /bug /help\n` +
-      `  **Dev tools:** /commit /review /test /fix /debug /explain /search /find /refactor /doc\n` +
-      `  **Git:** /push /pr /undo /status /diff /log /branch /stash /unstash\n` +
-      `  **UI:** /clear /exit\n` +
-      skillsBlock +
+      `**Franklin Commands**\n\n${lines.join('\n')}\n` +
       (ultrathinkOn ? `\n  Ultrathink: ON\n` : '')
     });
     emitDone(ctx);
@@ -452,7 +435,7 @@ const DIRECT_COMMANDS: Record<string, (ctx: CommandContext) => Promise<void> | v
     emitDone(ctx);
   },
   '/dump': (ctx) => {
-    const instructions = ctx.config.systemInstructions;
+    const instructions = withCurrentDate(ctx.config.systemInstructions);
     const joined = instructions.join('\n\n---\n\n');
     ctx.onEvent({ kind: 'text_delta', text:
       `**System Prompt** (${instructions.length} section${instructions.length !== 1 ? 's' : ''}):\n\n` +
@@ -633,6 +616,232 @@ const ARG_COMMANDS: Array<{ prefix: string; rewrite: (arg: string) => string }> 
   { prefix: '/moa ', rewrite: (a) => `Use the MixtureOfAgents tool to get a high-quality answer by querying multiple AI models in parallel: ${a}` },
   { prefix: '/moa', rewrite: () => `Use the MixtureOfAgents tool. Ask me what question I want answered by multiple models.` },
 ];
+
+// ─── Command catalogue ────────────────────────────────────────────────────
+// The slash-command menu (src/ui/slash-suggestions.ts) and the "did you mean"
+// hint both read this. Names come from the dispatch tables above plus the
+// commands handled inline below and in the terminal UI; COMMAND_INFO adds the
+// description and the menu order. test/slash-suggestions.local.mjs fails when
+// a dispatchable command has no entry here, so a new command cannot ship
+// without showing up in the menu.
+
+/** Dispatched inline in handleSlashCommand rather than through the tables. */
+const INLINE_COMMANDS = [
+  '/auto', '/brain', '/branch', '/delete', '/dream', '/flush', '/goal', '/insights',
+  '/learnings', '/loop', '/market', '/model', '/remember', '/resume', '/session-search', '/wallet',
+];
+
+/** Handled by the terminal UI before dispatch (src/ui/app.tsx). */
+const UI_COMMANDS = ['/model', '/wallet', '/cost', '/help', '/clear', '/retry', '/vim', '/exit'];
+
+/** Work when typed, but the menu lists only the canonical name. */
+const COMMAND_ALIASES: Record<string, string> = {
+  '/models': '/model',
+  '/balance': '/wallet',
+  '/usage': '/cost',
+  '/ssearch': '/session-search',
+  '/quit': '/exit',
+};
+
+/**
+ * Description and menu group for every command, in menu order. Franklin is a
+ * trading and autonomy agent, so money, autonomy and memory lead and the
+ * coding and git macros come last: they still match when typed, but never
+ * fill the first screen of a bare `/`.
+ */
+type CommandGroup = 'wallet' | 'autonomy' | 'memory' | 'session' | 'reasoning' | 'system' | 'code' | 'git';
+
+/** Section titles, in menu and /help order. Installed skills follow `memory`. */
+const GROUP_TITLES: Array<[CommandGroup, string]> = [
+  ['wallet', 'Wallet & models'],
+  ['autonomy', 'Autonomy & market'],
+  ['memory', 'Memory'],
+  ['session', 'Session'],
+  ['reasoning', 'Routing & reasoning'],
+  ['system', 'System'],
+  ['code', 'Coding'],
+  ['git', 'Git'],
+];
+
+// `args` names the argument a command cannot run without; `usage` is the
+// fuller form /help shows, optional parts in brackets.
+const COMMAND_INFO: Record<string, { description: string; group: CommandGroup; args?: string; usage?: string }> = {
+  '/model': { description: 'Switch model, or open the picker', group: 'wallet', usage: '[name]' },
+  '/wallet': { description: 'Wallet address and balance', group: 'wallet' },
+  '/cost': { description: 'What this session has cost', group: 'wallet' },
+  '/goal': { description: 'Start or manage a verified autonomous goal', group: 'autonomy', usage: '[objective | status | pause | resume | clear]' },
+  '/loop': { description: 'Run a prompt on a schedule', group: 'autonomy', usage: '<interval> <prompt> | list | cancel <id>' },
+  '/market': { description: 'Browse and hire paid marketplace skills', group: 'autonomy', usage: '[keyword | info <slug> | run <slug> <input>]' },
+  '/remember': { description: 'Save a note to workspace memory', group: 'memory', usage: '<note>' },
+  '/brain': { description: 'Browse the knowledge graph', group: 'memory' },
+  '/learnings': { description: 'View or clear what Franklin learned about you', group: 'memory', usage: '[clear]' },
+  '/flush': { description: "Save this session's durable learnings", group: 'memory' },
+  '/dream': { description: 'Consolidate session logs into memory', group: 'memory' },
+  '/help': { description: 'All commands and skills', group: 'session' },
+  '/clear': { description: 'Clear the conversation', group: 'session' },
+  '/retry': { description: 'Resend the last prompt', group: 'session' },
+  '/compact': { description: 'Compress conversation history', group: 'session' },
+  '/sessions': { description: 'List saved sessions', group: 'session' },
+  '/resume': { description: 'Resume a saved session', group: 'session', usage: '[id]' },
+  '/session-search': { description: 'Search past sessions', group: 'session', usage: '<query>' },
+  '/history': { description: 'Numbered exchanges in this session', group: 'session' },
+  '/delete': { description: 'Remove exchanges from this session', group: 'session', usage: '<exchange>' },
+  '/transcript': { description: 'Full, untruncated transcript', group: 'session' },
+  '/context': { description: 'Model, tokens and mode for this session', group: 'session' },
+  '/tokens': { description: 'Context window usage', group: 'session' },
+  '/tasks': { description: 'List current tasks', group: 'session' },
+  '/dump': { description: 'Show the system prompt', group: 'session' },
+  '/auto': { description: 'Go back to automatic model routing', group: 'reasoning' },
+  '/plan': { description: 'Plan mode: read-only tools', group: 'reasoning' },
+  '/ultraplan': { description: 'Write a detailed plan before acting', group: 'reasoning' },
+  '/execute': { description: 'Leave plan mode', group: 'reasoning' },
+  '/noplan': { description: 'Turn off plan-then-execute', group: 'reasoning' },
+  '/ultrathink': { description: 'Toggle deep reasoning, or ask one question', group: 'reasoning', usage: '[question]' },
+  '/moa': { description: 'Ask several models and combine the answers', group: 'reasoning', usage: '[question]' },
+  '/insights': { description: 'Usage insights', group: 'system', usage: '[--days N]' },
+  '/failures': { description: 'Recent tool and model failures', group: 'system' },
+  '/mcp': { description: 'MCP servers and tools', group: 'system' },
+  '/doctor': { description: 'Diagnose setup problems', group: 'system' },
+  '/version': { description: 'Franklin version', group: 'system' },
+  '/bug': { description: 'Report a bug', group: 'system' },
+  '/vim': { description: 'Toggle Vim input mode', group: 'system' },
+  '/exit': { description: 'Quit Franklin', group: 'system' },
+  '/review': { description: 'Review the current changes', group: 'code' },
+  '/test': { description: 'Run the project tests', group: 'code' },
+  '/fix': { description: 'Fix the last error discussed', group: 'code' },
+  '/debug': { description: 'Analyze the latest error', group: 'code' },
+  '/explain': { description: 'Explain a file or code', group: 'code', args: '<file>' },
+  '/search': { description: 'Search files for text', group: 'code', args: '<text>' },
+  '/find': { description: 'Find files by pattern', group: 'code', args: '<pattern>' },
+  '/refactor': { description: 'Refactor code', group: 'code', args: '<what to change>' },
+  '/scaffold': { description: 'Generate boilerplate', group: 'code', args: '<what to build>' },
+  '/doc': { description: 'Write documentation for code', group: 'code', args: '<file>' },
+  '/init': { description: 'Summarize this project', group: 'code' },
+  '/todo': { description: 'Find TODO and FIXME comments', group: 'code' },
+  '/deps': { description: 'List dependencies', group: 'code' },
+  '/optimize': { description: 'Look for performance problems', group: 'code' },
+  '/security': { description: 'Security audit', group: 'code' },
+  '/lint': { description: 'Code quality check', group: 'code' },
+  '/migrate': { description: 'Pending migrations and breaking changes', group: 'code' },
+  '/clean': { description: 'Find dead code', group: 'code' },
+  '/commit': { description: 'Commit the current changes', group: 'git' },
+  '/push': { description: 'Push the current branch', group: 'git' },
+  '/pr': { description: 'Open a pull request', group: 'git' },
+  '/undo': { description: 'Undo the last commit, keep the changes', group: 'git' },
+  '/status': { description: 'Git status', group: 'git' },
+  '/diff': { description: 'Git diff', group: 'git' },
+  '/log': { description: 'Recent commits', group: 'git' },
+  '/branch': { description: 'Show or switch branches', group: 'git', usage: '[name]' },
+  '/stash': { description: 'Stash changes', group: 'git' },
+  '/unstash': { description: 'Reapply stashed changes', group: 'git' },
+};
+
+/**
+ * Commands that only dispatch with an argument (`/explain <file>`): an ARG
+ * prefix with a trailing space and no bare form. The menu completes these into
+ * the composer instead of sending them, and a bare one prints its usage.
+ */
+function commandsNeedingArgs(): string[] {
+  return ARG_COMMANDS
+    .filter(c => c.prefix.endsWith(' '))
+    .map(c => c.prefix.trim())
+    .filter(name => !(name in DIRECT_COMMANDS) && !ARG_COMMANDS.some(c => c.prefix === name));
+}
+
+/** Every built-in command name that dispatches, aliases included. */
+export function builtInSlashCommandNames(): string[] {
+  return [...new Set([
+    ...Object.keys(DIRECT_COMMANDS),
+    ...Object.keys(REWRITE_COMMANDS),
+    ...ARG_COMMANDS.map(c => c.prefix.trim()),
+    ...INLINE_COMMANDS,
+    ...UI_COMMANDS,
+    ...Object.keys(COMMAND_ALIASES),
+  ])];
+}
+
+export interface SlashCommandEntry {
+  command: string;
+  description: string;
+  /** Argument hint, set when the command does nothing without one. */
+  args?: string;
+  /** Usage shown by /help (required or optional arguments). */
+  usage?: string;
+  /** Coding and git macros sort after everything else. */
+  code: boolean;
+  skill: boolean;
+}
+
+export interface SlashCommandSection {
+  title: string;
+  entries: SlashCommandEntry[];
+}
+
+export interface SlashSkillInfo {
+  name: string;
+  description: string;
+  /** Hidden skills still run when typed but are not listed. */
+  hidden?: boolean;
+}
+
+/**
+ * The command catalogue as titled sections, in menu and /help order: wallet
+ * and models, autonomy and market, memory, then installed skills, then the
+ * session, reasoning and system commands, with coding and git last. A skill
+ * that shares a built-in's name is left out, because the built-in wins at
+ * dispatch; hidden skills run when typed but are not listed.
+ */
+export function slashCommandSections(skills: readonly SlashSkillInfo[] = []): SlashCommandSection[] {
+  const builtIns = new Set(builtInSlashCommandNames());
+  const needsArgs = new Set(commandsNeedingArgs());
+  const sections: SlashCommandSection[] = [];
+  for (const [group, title] of GROUP_TITLES) {
+    const entries = Object.entries(COMMAND_INFO)
+      .filter(([, info]) => info.group === group)
+      .map(([command, info]): SlashCommandEntry => ({
+        command,
+        description: info.description,
+        ...(needsArgs.has(command) ? { args: info.args ?? '<argument>' } : {}),
+        ...(info.usage ?? (needsArgs.has(command) ? info.args ?? '<argument>' : undefined)
+          ? { usage: info.usage ?? info.args ?? '<argument>' } : {}),
+        code: group === 'code' || group === 'git',
+        skill: false,
+      }));
+    sections.push({ title, entries });
+    if (group === 'memory') {
+      const skillEntries = skills
+        .filter(sk => !sk.hidden && !builtIns.has(`/${sk.name}`))
+        // Skill descriptions can be multi-line YAML; the menu gives each one row.
+        .map(sk => ({
+          command: `/${sk.name}`,
+          description: sk.description.replace(/\s+/g, ' ').trim(),
+          code: false,
+          skill: true,
+        }));
+      if (skillEntries.length > 0) sections.push({ title: 'Skills', entries: skillEntries });
+    }
+  }
+  return sections;
+}
+
+/** The catalogue as one list, in menu order (see slashCommandSections). */
+export function listSlashCommands(skills: readonly SlashSkillInfo[] = []): SlashCommandEntry[] {
+  return slashCommandSections(skills).flatMap(section => section.entries);
+}
+
+/**
+ * True when `token` (e.g. `/wallet`) already names a command or skill.
+ * Built-ins ignore case (the UI lower-cases them); skills dispatch by their
+ * exact name, so they are compared as typed.
+ */
+export function isKnownSlashCommand(token: string, skills: readonly SlashSkillInfo[] = []): boolean {
+  return builtInSlashCommandNames().includes(token.toLowerCase()) || isSkillSlashCommand(token, skills);
+}
+
+/** True when `token` is exactly `/<name>` of an installed skill, hidden or not. */
+export function isSkillSlashCommand(token: string, skills: readonly SlashSkillInfo[] = []): boolean {
+  return skills.some(s => `/${s.name}` === token);
+}
 
 // ─── Main dispatch ────────────────────────────────────────────────────────
 
@@ -1296,8 +1505,8 @@ export async function handleSlashCommand(
   }
 
   // /delete <...>
-  if (input.startsWith('/delete ')) {
-    const arg = input.slice('/delete '.length).trim();
+  if (input === '/delete' || input.startsWith('/delete ')) {
+    const arg = input === '/delete' ? '' : input.slice('/delete '.length).trim();
     if (!arg) {
       ctx.onEvent({ kind: 'text_delta', text: 'Usage: /delete <exchange> (e.g., /delete 3, /delete 2,5, /delete 4-7)\n' });
       emitDone(ctx);
@@ -1385,6 +1594,14 @@ export async function handleSlashCommand(
     return { handled: false, rewritten: REWRITE_COMMANDS[input] };
   }
 
+  // A bare argument command (`/explain`) would otherwise fall through to
+  // "Unknown command"; tell the user what it needs instead.
+  if (commandsNeedingArgs().includes(input)) {
+    ctx.onEvent({ kind: 'text_delta', text: `Usage: ${input} ${COMMAND_INFO[input]?.args ?? '<argument>'}\n` });
+    emitDone(ctx);
+    return { handled: true };
+  }
+
   // Argument-based rewrite commands (prefix match)
   for (const { prefix, rewrite } of ARG_COMMANDS) {
     if (input.startsWith(prefix) && (prefix.endsWith(' ') || input === prefix)) {
@@ -1406,13 +1623,7 @@ export async function handleSlashCommand(
   const skillNames = ctx.skillRegistry
     ? ctx.skillRegistry.list().map((s) => `/${s.skill.name}`)
     : [];
-  const allCommands = [
-    ...Object.keys(DIRECT_COMMANDS),
-    ...Object.keys(REWRITE_COMMANDS),
-    ...ARG_COMMANDS.map(c => c.prefix.trim()),
-    ...skillNames,
-    '/branch', '/resume', '/model', '/auto', '/wallet', '/cost', '/help', '/clear', '/retry', '/exit', '/session-search', '/ssearch', '/failures', '/market', '/loop', '/goal', '/remember', '/flush', '/dream',
-  ];
+  const allCommands = [...builtInSlashCommandNames(), ...skillNames];
   const cmd = input.split(/\s/)[0];
   const close = allCommands.filter(c => {
     // Simple distance: share >= 50% of characters
